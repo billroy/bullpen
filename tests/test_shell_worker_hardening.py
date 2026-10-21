@@ -419,6 +419,68 @@ class TestFocusBufferCatchup:
         joined = "\n".join(buffer_snapshot)
         assert "first line" in joined
 
+    def test_live_output_flushes_while_process_is_still_running(self, bp_dir):
+        _set_shell_worker(
+            bp_dir,
+            command=_python_command(
+                "import time; print('live one', flush=True); "
+                "print('live two', flush=True); time.sleep(1.0)"
+            ),
+            timeout_seconds=5,
+        )
+        task = create_task(bp_dir, "Live Focus")
+        assign_task(bp_dir, 0, task["id"])
+        socket = CapturingSocket()
+        start_worker(bp_dir, 0, socket)
+
+        deadline = time.time() + 0.8
+        live_event = None
+        while time.time() < deadline:
+            live_event = next(
+                (payload for event, payload, _ in socket.events if event == "worker:output"),
+                None,
+            )
+            if live_event:
+                break
+            time.sleep(0.02)
+
+        assert live_event, "pending output should flush without waiting for process exit"
+        assert "live one" in "\n".join(live_event["lines"])
+        assert get_output_buffer(None, 0), "process should still be running at live emit"
+        _wait_for_worker_done(bp_dir, timeout=6.0)
+
+    def test_live_output_batch_cap_emits_a_snapshot(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(workers_mod, "MAX_EMIT_LINES", 5)
+        socket = CapturingSocket()
+        runner = workers_mod.SubprocessRunner(
+            bp_dir=str(tmp_path),
+            slot_index=0,
+            task_id="capped-output",
+            argv=[
+                sys.executable,
+                "-u",
+                "-c",
+                "for i in range(20): print(f'line {i}', flush=True)",
+            ],
+            cwd=str(tmp_path),
+            stdin_text=None,
+            timeout=5,
+            socketio=socket,
+            ws_id="test-workspace",
+        )
+
+        try:
+            runner.run()
+        finally:
+            with workers_mod._process_lock:
+                workers_mod._processes.pop(("test-workspace", 0), None)
+
+        output_events = [payload for event, payload, _ in socket.events if event == "worker:output"]
+        assert output_events
+        lines = output_events[-1]["lines"]
+        assert lines[0] == "[… 15 lines dropped …]"
+        assert lines[1:] == [f"line {i}" for i in range(15, 20)]
+
 
 # -- Socket.IO E2E ----------------------------------------------------------
 

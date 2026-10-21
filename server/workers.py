@@ -2110,7 +2110,7 @@ class SubprocessRunner:
         combined_lines = collections.deque(maxlen=MAX_CAPTURED_LINES)
         batch = []
         batch_lock = threading.Lock()
-        last_emit = [time.time()]
+        batch_timer = [None]
         total_bytes = [0]
 
         def _trim_batch_for_emit(lines):
@@ -2121,9 +2121,33 @@ class SubprocessRunner:
             tail and prepend a dropped-count marker.
             """
             if len(lines) <= MAX_EMIT_LINES:
-                return lines
+                return list(lines)
             dropped = len(lines) - MAX_EMIT_LINES
             return [f"[… {dropped} lines dropped …]"] + lines[-MAX_EMIT_LINES:]
+
+        def _flush_batch():
+            """Emit a snapshot of pending output without waiting for another line."""
+            with batch_lock:
+                batch_timer[0] = None
+                if not self.socketio or not batch:
+                    return
+                to_emit = _trim_batch_for_emit(batch)
+                batch.clear()
+                # Keep completion from overtaking a timer callback between
+                # taking this snapshot and publishing it.
+                _ws_emit(self.socketio, "worker:output", {
+                    "slot": self.slot_index,
+                    "lines": to_emit,
+                }, self.ws_id)
+
+        def _schedule_batch_flush():
+            with batch_lock:
+                if not self.socketio or batch_timer[0] is not None:
+                    return
+                timer = threading.Timer(0.2, _flush_batch)
+                timer.daemon = True
+                batch_timer[0] = timer
+                timer.start()
 
         def _append_stream_line(line, sink, stream_name):
             sink.append(line)
@@ -2163,19 +2187,9 @@ class SubprocessRunner:
                             removed = entry["buffer"].pop(0)
                             entry["buffer_size"] -= len(removed) + 1
 
-                to_emit = None
                 with batch_lock:
                     batch.append(display_line)
-                    now = time.time()
-                    if self.socketio and now - last_emit[0] >= 0.2:
-                        to_emit = _trim_batch_for_emit(batch)
-                        batch.clear()
-                        last_emit[0] = now
-                if self.socketio and to_emit:
-                    _ws_emit(self.socketio, "worker:output", {
-                        "slot": self.slot_index,
-                        "lines": to_emit,
-                    }, self.ws_id)
+                _schedule_batch_flush()
 
         def _drain_stderr():
             try:
@@ -2207,16 +2221,13 @@ class SubprocessRunner:
             timer.cancel()
         stderr_thread.join(timeout=2)
 
-        to_emit = None
+        pending_batch_timer = None
         with batch_lock:
-            if self.socketio and batch:
-                to_emit = _trim_batch_for_emit(batch)
-                batch.clear()
-        if self.socketio and to_emit:
-            _ws_emit(self.socketio, "worker:output", {
-                "slot": self.slot_index,
-                "lines": to_emit,
-            }, self.ws_id)
+            pending_batch_timer = batch_timer[0]
+            batch_timer[0] = None
+        if pending_batch_timer is not None:
+            pending_batch_timer.cancel()
+        _flush_batch()
 
         return CompletedProcessCapture(
             stdout="".join(stdout_lines),
