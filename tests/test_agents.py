@@ -1122,6 +1122,26 @@ class TestOpenCodeAdapter:
         })
         assert adapter.format_stream_line(line) == "[websearch] latest aviation weather"
 
+    def test_format_stream_line_webfetch_collapses_whitespace_only_runs(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "tool_use",
+            "part": {
+                "tool": "webfetch",
+                "state": {
+                    "input": {"url": "https://www.mbta.com/"},
+                    "output": (
+                        "Menu\n  \n \n\nMenu\n\n\n"
+                        "  MBTA Home Page  \n   \n\n\nTransit"
+                    ),
+                },
+            },
+        })
+        assert adapter.format_stream_line(line) == (
+            "[webfetch] https://www.mbta.com/\n"
+            "Menu\n\nMenu\n\n  MBTA Home Page\n\nTransit"
+        )
+
     def test_format_stream_line_tool_event_truncates_result(self):
         adapter = OpenCodeAdapter()
         line = json.dumps({

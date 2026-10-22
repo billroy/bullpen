@@ -142,6 +142,22 @@ def _tool_invocation_summary(name, tool_input, title=""):
     return f"[{name}]"
 
 
+def _compact_web_tool_output(text):
+    """Collapse whitespace-only runs from rendered web-page tool output."""
+    compacted = []
+    previous_was_blank = False
+    for line in text.split("\n"):
+        if line.strip():
+            compacted.append(line.rstrip())
+            previous_was_blank = False
+        elif compacted and not previous_was_blank:
+            compacted.append("")
+            previous_was_blank = True
+    while compacted and not compacted[-1]:
+        compacted.pop()
+    return "\n".join(compacted)
+
+
 def _format_tool_event(part):
     name = part.get("tool") or part.get("name") or "tool"
     state = part.get("state") if isinstance(part.get("state"), dict) else {}
@@ -158,6 +174,8 @@ def _format_tool_event(part):
         return summary
 
     detail = decode_escaped_layout(detail).strip()
+    if str(name).lower() in {"webfetch", "fetch", "websearch", "search"}:
+        detail = _compact_web_tool_output(detail)
     if len(detail) > 2000:
         detail = detail[:2000] + "\n[output truncated]"
     if error:
