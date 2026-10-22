@@ -8,6 +8,7 @@ import tempfile
 
 from server.agents.base import AgentAdapter
 from server.agents.mcp_config import opencode_mcp_config
+from server.display_text import decode_escaped_layout
 from server.usage import extract_opencode_usage_event, merge_usage_dicts
 
 
@@ -80,6 +81,88 @@ def _string_from_content(content):
                     parts.append(text)
         return "\n".join([p for p in parts if p])
     return ""
+
+
+def _first_text(mapping, *keys):
+    if not isinstance(mapping, dict):
+        return ""
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _tool_invocation_summary(name, tool_input, title=""):
+    """Return a useful, compact description of an OpenCode tool call."""
+    normalized = str(name or "tool").lower()
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+
+    if normalized in {"bash", "shell"}:
+        command = _first_text(tool_input, "command", "cmd")
+        if command:
+            return f"$ {command}"
+
+    if normalized in {"read", "write", "edit"}:
+        path = _first_text(tool_input, "file_path", "filePath", "path")
+        if path:
+            return f"[{name}] {path}"
+
+    if normalized in {"glob", "grep"}:
+        pattern = _first_text(tool_input, "pattern", "query")
+        path = _first_text(tool_input, "path", "directory")
+        detail = pattern + (f" — {path}" if pattern and path else path)
+        if detail:
+            return f"[{name}] {detail}"
+
+    if normalized in {"webfetch", "fetch"}:
+        url = _first_text(tool_input, "url")
+        if url:
+            return f"[{name}] {url}"
+
+    if normalized in {"websearch", "search"}:
+        query = _first_text(tool_input, "query", "q")
+        if query:
+            return f"[{name}] {query}"
+
+    if normalized in {"task", "todowrite"}:
+        detail = _first_text(tool_input, "description", "prompt", "subject")
+        if detail:
+            return f"[{name}] {detail}"
+
+    if isinstance(title, str) and title.strip() and title.strip().lower() != normalized:
+        return f"[{name}] {title.strip()}"
+
+    if tool_input:
+        compact_input = json.dumps(tool_input, ensure_ascii=False, separators=(",", ":"))
+        if len(compact_input) > 500:
+            compact_input = compact_input[:500] + "…"
+        return f"[{name}] {compact_input}"
+
+    return f"[{name}]"
+
+
+def _format_tool_event(part):
+    name = part.get("tool") or part.get("name") or "tool"
+    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+    tool_input = state.get("input") if isinstance(state.get("input"), dict) else {}
+    if not tool_input and isinstance(part.get("input"), dict):
+        tool_input = part["input"]
+    title = _first_text(state, "title") or _first_text(part, "title")
+    summary = _tool_invocation_summary(name, tool_input, title)
+
+    output = _string_from_content(state.get("output")) or _string_from_content(part.get("output"))
+    error = _first_text(state, "error") or _first_text(part, "error")
+    detail = error or output
+    if not detail:
+        return summary
+
+    detail = decode_escaped_layout(detail).strip()
+    if len(detail) > 2000:
+        detail = detail[:2000] + "\n[output truncated]"
+    if error:
+        detail = f"[tool error] {detail}"
+    return f"{summary}\n{detail}" if detail else summary
 
 
 class OpenCodeAdapter(AgentAdapter):
@@ -207,11 +290,11 @@ class OpenCodeAdapter(AgentAdapter):
         if evt_type in {"step_start", "step_finish"}:
             return None
 
-        # Future OpenCode versions may emit tool events. Keep them visible in a
-        # compact form instead of crashing or dumping large JSON payloads.
+        # OpenCode tool events include the invocation and completed result in
+        # one part. Surface both, with the same bounded-output convention used
+        # by the other provider adapters.
         if evt_type and "tool" in str(evt_type).lower():
-            name = part.get("tool") or part.get("name") or evt_type
-            return f"[{name}]"
+            return _format_tool_event(part)
 
         return None
 

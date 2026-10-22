@@ -1081,6 +1081,77 @@ class TestOpenCodeAdapter:
         })
         assert adapter.format_stream_line(line) == "OK"
 
+    def test_format_stream_line_tool_event_shows_command_and_output(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "tool_use",
+            "part": {
+                "tool": "bash",
+                "state": {
+                    "status": "completed",
+                    "input": {"command": "pwd"},
+                    "output": "/workspace",
+                },
+            },
+        })
+        assert adapter.format_stream_line(line) == "$ pwd\n/workspace"
+
+    def test_format_stream_line_tool_event_shows_read_path_and_content(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "tool_use",
+            "part": {
+                "tool": "read",
+                "state": {
+                    "status": "completed",
+                    "input": {"filePath": "/workspace/README.md"},
+                    "output": r"first\nsecond",
+                },
+            },
+        })
+        assert adapter.format_stream_line(line) == "[read] /workspace/README.md\nfirst\nsecond"
+
+    def test_format_stream_line_tool_event_shows_websearch_query(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "tool_use",
+            "part": {
+                "tool": "websearch",
+                "state": {"input": {"query": "latest aviation weather"}},
+            },
+        })
+        assert adapter.format_stream_line(line) == "[websearch] latest aviation weather"
+
+    def test_format_stream_line_tool_event_truncates_result(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "tool_use",
+            "part": {
+                "tool": "read",
+                "state": {"input": {"path": "large.txt"}, "output": "x" * 2001},
+            },
+        })
+        output = adapter.format_stream_line(line)
+        assert output.startswith("[read] large.txt\n" + "x" * 2000)
+        assert output.endswith("\n[output truncated]")
+
+    def test_format_stream_line_tool_event_surfaces_error(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "tool_use",
+            "part": {
+                "tool": "webfetch",
+                "state": {
+                    "input": {"url": "https://example.com"},
+                    "status": "error",
+                    "error": "request failed",
+                },
+            },
+        })
+        assert adapter.format_stream_line(line) == (
+            "[webfetch] https://example.com\n[tool error] request failed"
+        )
+
     def test_format_stream_line_skips_step_finish(self):
         adapter = OpenCodeAdapter()
         line = json.dumps({"type": "step_finish", "part": {"tokens": {"total": 1}}})
