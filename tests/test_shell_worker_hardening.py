@@ -51,6 +51,25 @@ class CapturingSocket:
         self.events.append((event, payload, to))
 
 
+def _run_stream_capture(tmp_path, script, *, line_formatter):
+    runner = workers_mod.SubprocessRunner(
+        bp_dir=str(tmp_path),
+        slot_index=0,
+        task_id="stream-capture",
+        argv=[sys.executable, "-u", "-c", script],
+        cwd=str(tmp_path),
+        stdin_text=None,
+        timeout=5,
+        ws_id="test-workspace",
+        line_formatter=line_formatter,
+    )
+    try:
+        return runner.run()
+    finally:
+        with workers_mod._process_lock:
+            workers_mod._processes.pop(("test-workspace", 0), None)
+
+
 @pytest.fixture
 def bp_dir(tmp_workspace):
     return init_workspace(tmp_workspace)
@@ -390,6 +409,61 @@ class TestGitignoreDefaults:
 # -- live focus buffer ------------------------------------------------------
 
 class TestFocusBufferCatchup:
+    def test_structured_line_is_formatted_before_display_truncation(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(workers_mod, "MAX_LINE_LEN", 40)
+        completed = _run_stream_capture(
+            tmp_path,
+            "import json; print(json.dumps({'message': 'short', 'padding': 'x' * 200}))",
+            line_formatter=lambda line: json.loads(line)["message"],
+        )
+
+        assert completed.combined_lines == ["short"]
+        assert "\"padding\"" in completed.stdout
+
+    def test_formatted_output_is_truncated_per_logical_line(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(workers_mod, "MAX_LINE_LEN", 10)
+        completed = _run_stream_capture(
+            tmp_path,
+            "print('provider event')",
+            line_formatter=lambda _line: "x" * 11 + "\nsecond",
+        )
+
+        assert completed.combined_lines == ["x" * 10 + "[line truncated]", "second"]
+
+    def test_large_non_json_output_remains_bounded(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(workers_mod, "MAX_LINE_LEN", 10)
+        completed = _run_stream_capture(
+            tmp_path,
+            "print('x' * 20)",
+            line_formatter=lambda line: line.rstrip("\n"),
+        )
+
+        assert completed.combined_lines == ["x" * 10 + "[line truncated]"]
+
+    def test_large_skipped_structured_event_stays_hidden(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(workers_mod, "MAX_LINE_LEN", 10)
+        completed = _run_stream_capture(
+            tmp_path,
+            "print('x' * 20)",
+            line_formatter=lambda _line: None,
+        )
+
+        assert completed.combined_lines == []
+
+    def test_over_ceiling_single_line_bypasses_formatter(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(workers_mod, "MAX_LINE_LEN", 10)
+        monkeypatch.setattr(workers_mod, "MAX_TOTAL_OUTPUT_BYTES", 50)
+        formatter_calls = []
+        completed = _run_stream_capture(
+            tmp_path,
+            "print('x' * 100)",
+            line_formatter=lambda line: formatter_calls.append(line) or "unexpected",
+        )
+
+        assert formatter_calls == []
+        assert completed.combined_lines == ["x" * 10 + "[line truncated]"]
+        assert completed.timed_out is True
+
     def test_live_buffer_captures_shell_output_for_focus_catchup(self, bp_dir):
         # Long-running command that prints, then sleeps, so the buffer has
         # content while the process is still registered.

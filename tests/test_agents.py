@@ -263,6 +263,15 @@ class TestClaudeAdapter:
             "content": [{"type": "text", "text": "Hello"}]}})
         assert adapter.format_stream_line(line) == "Hello"
 
+    def test_format_stream_line_large_event_keeps_short_assistant_text(self):
+        adapter = ClaudeAdapter()
+        line = json.dumps({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Hello"}]},
+            "metadata": "x" * 30_000,
+        })
+        assert adapter.format_stream_line(line) == "Hello"
+
     def test_format_stream_line_tool_use(self):
         adapter = ClaudeAdapter()
         line = json.dumps({"type": "assistant", "message": {
@@ -494,6 +503,14 @@ class TestCodexAdapter:
     def test_format_stream_line_agent_message(self):
         adapter = CodexAdapter()
         line = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}})
+        assert adapter.format_stream_line(line) == "Done."
+
+    def test_format_stream_line_large_event_keeps_short_agent_message(self):
+        adapter = CodexAdapter()
+        line = json.dumps({
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": "Done.", "metadata": "x" * 30_000},
+        })
         assert adapter.format_stream_line(line) == "Done."
 
     def test_format_stream_line_command(self):
@@ -1054,6 +1071,14 @@ class TestOpenCodeAdapter:
     def test_format_stream_line_text_event(self):
         adapter = OpenCodeAdapter()
         line = json.dumps({"type": "text", "part": {"text": "OK"}})
+        assert adapter.format_stream_line(line) == "OK"
+
+    def test_format_stream_line_large_event_keeps_short_text(self):
+        adapter = OpenCodeAdapter()
+        line = json.dumps({
+            "type": "text",
+            "part": {"text": "OK", "metadata": "x" * 30_000},
+        })
         assert adapter.format_stream_line(line) == "OK"
 
     def test_format_stream_line_skips_step_finish(self):

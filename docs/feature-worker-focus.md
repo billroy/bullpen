@@ -69,7 +69,7 @@ This change is in `_run_agent()`, which is the shared execution path for all age
 ### Edge Cases
 
 - **Agent writes to stderr interleaved with stdout**: Stderr is not streamed. It's read after process exit and included in the error path only. This matches current behavior.
-- **Binary output or very long lines**: Cap individual line length at 10KB. Truncate with `[line truncated]`.
+- **Binary output or very long lines**: Decode structured provider events first, then cap each formatted display line at 25,000 characters and append `[line truncated]`. Provider adapters may apply smaller, content-specific limits such as `[output truncated]` for verbose tool output.
 - **Agent produces no stdout** (e.g., writes directly to files): Focus mode shows an empty terminal with a "waiting for output..." message. The `files:changed` event at completion still works as today.
 - **Multiple clients watching the same worker**: `worker:output` is emitted to the workspace room, so all connected clients receive it. Each client independently decides whether to display it.
 - **Output buffer memory**: Cap at 100KB in the server-side buffer. Older lines are dropped from the buffer but still included in the final output written to the task body. The buffer is only for live display, not persistence.

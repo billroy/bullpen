@@ -1996,11 +1996,19 @@ def _setup_worktree(workspace, bp_dir, task_id):
 
 
 MAX_OUTPUT_BUFFER = 100_000  # 100KB server-side buffer for live display
-MAX_LINE_LEN = 10_000  # 10KB per line cap
+MAX_LINE_LEN = 25_000  # 25,000-character cap per formatted display line
 MAX_EMIT_LINES = 500  # per-batch cap sent to clients; prevents flooding the UI
 MAX_CAPTURED_LINES = 5_000  # cap on stdout/stderr/combined lists held in memory
 MAX_TOTAL_OUTPUT_BYTES = 10 * 1024 * 1024  # 10MB runaway-output ceiling
 LIVE_TOKEN_EMIT_INTERVAL_SECONDS = 0.5
+
+
+def _truncate_display_line(line, max_length=None):
+    """Bound one formatted display line without truncating provider JSON."""
+    limit = MAX_LINE_LEN if max_length is None else max_length
+    if len(line) <= limit:
+        return line
+    return line[:limit] + "[line truncated]"
 
 
 class CompletedProcessCapture:
@@ -2166,16 +2174,21 @@ class SubprocessRunner:
                 if proc.poll() is None:
                     _terminate_proc(proc)
 
-            display_line = line
-            if len(display_line) > MAX_LINE_LEN:
-                display_line = display_line[:MAX_LINE_LEN] + "[line truncated]\n"
-
-            display = self.line_formatter(display_line)
+            # Provider CLIs commonly emit JSONL. Format the complete event
+            # before applying display limits so truncation does not corrupt
+            # otherwise valid JSON. An individual line beyond the total-output
+            # ceiling is never worth parsing; the worker is already being
+            # terminated, so take the bounded pass-through path instead.
+            if len(line) > MAX_TOTAL_OUTPUT_BYTES:
+                display = line.rstrip("\n")
+            else:
+                display = self.line_formatter(line)
             if display is None:
                 return
             display = normalize_display_text(display)
 
             for display_line in display.split("\n"):
+                display_line = _truncate_display_line(display_line)
                 combined_lines.append(display_line)
 
                 with _process_lock:
