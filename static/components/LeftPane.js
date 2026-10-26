@@ -100,7 +100,10 @@ const LeftPane = {
               </span>
               <span class="roster-label">{{ w.name }}</span>
             </span>
-            <span class="status-pill" :class="'status-' + workerStatusClass(w)">{{ workerStatusLabel(w) }}</span>
+            <span v-if="showWorkerStatus(w)"
+                  class="status-pill"
+                  :class="['status-' + workerStatusClass(w), { 'status-pill-clickable': isWorkingWorker(w) || isServiceWorkerType(w) }]"
+                  @click.stop="onWorkerStatusClick(w)">{{ workerStatusLabel(w) }}</span>
             <button class="roster-worker-menu-btn" @click.stop="toggleWorkerMenu(w, $event)" title="Actions" aria-label="Worker actions">&hellip;</button>
             <Teleport to="body">
               <div v-if="openRosterWorkerMenuSlot === w.slot" ref="rosterWorkerMenu" class="worker-menu" :style="rosterWorkerMenuStyle" @click.stop @keydown="onWorkerMenuKeydown">
@@ -263,6 +266,7 @@ const LeftPane = {
           formula: s.formula,
           color: s.color,
           service_state: s.service_state,
+          started_at: s.started_at,
           port: s.port,
           taskQueueLength: Array.isArray(s.task_queue) ? s.task_queue.length : 0,
         };
@@ -293,6 +297,12 @@ const LeftPane = {
         this.multipleWorkspaces ? 'workspaces' : 'one-workspace',
         this.serviceSiteUrl(worker) ? 'site' : 'no-site',
       ].join('|');
+    },
+    workerTimerToken() {
+      return this.workerList
+        .filter(worker => this.workerNeedsElapsedTimer(worker))
+        .map(worker => `${worker.slot}:${this.workerState(worker)}:${worker.started_at || ''}`)
+        .join('|');
     },
     rosterWorkerMenuStyle() {
       return { top: this.rosterWorkerMenuPos.top + 'px', left: this.rosterWorkerMenuPos.left + 'px' };
@@ -358,6 +368,9 @@ const LeftPane = {
         });
       }
     },
+    workerTimerToken() {
+      this.syncWorkerTimer();
+    },
   },
   data() {
     return {
@@ -374,6 +387,8 @@ const LeftPane = {
       paneWidth: LeftPane._loadPaneWidth(),
       resizing: null,
       draggingWidth: null,
+      now: Date.now(),
+      _workerTimer: null,
     };
   },
   mounted() {
@@ -382,8 +397,10 @@ const LeftPane = {
     window.addEventListener('resize', this.repositionRosterWorkerMenuWithinViewport);
     window.addEventListener('scroll', this.repositionRosterWorkerMenuWithinViewport, true);
     renderLucideIcons(this.$el);
+    this.syncWorkerTimer();
   },
   beforeUnmount() {
+    if (this._workerTimer) clearInterval(this._workerTimer);
     document.removeEventListener('click', this.onGlobalClick);
     window.removeEventListener('bullpen:menu:close-projects', this.onExternalCloseProjectMenu);
     window.removeEventListener('resize', this.repositionRosterWorkerMenuWithinViewport);
@@ -538,21 +555,66 @@ const LeftPane = {
     },
     workerStatusLabel(worker) {
       if (worker?.paused === true) return 'PAUSED';
-      const state = this.workerState(worker).toUpperCase();
-      if (state === 'IDLE' && worker?.activation === 'manual' && Number(worker?.taskQueueLength || 0) > 0) {
+      const workerState = this.workerState(worker);
+      const state = workerState.toUpperCase();
+      if (workerState === 'idle' && worker?.activation === 'manual' && Number(worker?.taskQueueLength || 0) > 0) {
         return 'WAITING FOR RUN';
       }
-      if (state === 'RETRYING') {
+      if (workerState === 'retrying') {
         const attempt = Number(worker?.retry_attempt || 0);
         const max = Number(worker?.retry_max || 0);
-        return attempt && max ? `${state} (${attempt}/${max})` : state;
+        const attemptLabel = attempt && max ? ` ${attempt}/${max}` : '';
+        const retryAt = worker?.retry_at ? new Date(worker.retry_at).getTime() : NaN;
+        const countdown = Number.isFinite(retryAt)
+          ? ` ${Math.max(0, Math.ceil((retryAt - this.now) / 1000))}s`
+          : '';
+        return `RETRY${attemptLabel}${countdown}`;
       }
-      if (state !== 'WORKING') return state;
-      const queueCount = Math.max(1, Number(worker?.taskQueueLength || 0));
-      return `${state} (${queueCount})`;
+      if (this.isServiceWorkerType(worker) && ['starting', 'running', 'healthy', 'unhealthy'].includes(workerState)) {
+        return `${state} ${this.workerElapsed(worker)}`;
+      }
+      if (this.isWorkingWorker(worker)) return `BUSY ${this.workerElapsed(worker)}`;
+      return state;
     },
     workerStatusClass(worker) {
       return this.workerState(worker);
+    },
+    showWorkerStatus(worker) {
+      if (worker?.paused === true) return true;
+      if (this.workerState(worker) !== 'idle') return true;
+      return worker?.activation === 'manual' && Number(worker?.taskQueueLength || 0) > 0;
+    },
+    workerNeedsElapsedTimer(worker) {
+      const state = this.workerState(worker);
+      return state === 'working' || state === 'retrying' ||
+        (this.isServiceWorkerType(worker) && ['starting', 'running', 'healthy', 'unhealthy'].includes(state));
+    },
+    syncWorkerTimer() {
+      const needsTimer = this.workerList.some(worker => this.workerNeedsElapsedTimer(worker));
+      if (!needsTimer) {
+        if (this._workerTimer) clearInterval(this._workerTimer);
+        this._workerTimer = null;
+        return;
+      }
+      this.now = Date.now();
+      if (!this._workerTimer) {
+        this._workerTimer = setInterval(() => { this.now = Date.now(); }, 1000);
+      }
+    },
+    workerElapsed(worker) {
+      const start = new Date(worker?.started_at || '').getTime();
+      const secs = Math.floor((this.now - start) / 1000);
+      if (!Number.isFinite(secs) || secs < 0) return '0s';
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      const s = secs % 60;
+      if (h > 0) return `${h}h ${m}m ${s}s`;
+      return m > 0 ? `${m}m ${s}s` : `${s}s`;
+    },
+    onWorkerStatusClick(worker) {
+      if (this.isWorkingWorker(worker) || this.isServiceWorkerType(worker)) {
+        this.$emit('open-focus', worker.slot);
+      }
     },
     toggleWorkerMenu(worker, e) {
       if (this.openRosterWorkerMenuSlot === worker.slot) {

@@ -1,4 +1,4 @@
-"""Regression checks for left-pane worker roster queue count labels."""
+"""Regression checks for left-pane worker roster status labels."""
 
 import json
 import shutil
@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LEFTPANE_PATH = ROOT / "static" / "components" / "LeftPane.js"
 
 
-def test_leftpane_worker_status_label_includes_working_queue_count():
+def test_leftpane_worker_status_matches_grid_busy_readout():
     text = LEFTPANE_PATH.read_text(encoding="utf-8")
     assert 'workerStatusLabel(w)' in text
     assert 'workerStatusClass(w)' in text
@@ -21,12 +21,19 @@ def test_leftpane_worker_status_label_includes_working_queue_count():
     assert "activation: s.activation," in text
     assert "if (worker?.paused === true) return 'PAUSED';" in text
     assert "return 'WAITING FOR RUN';" in text
-    assert "if (state === 'RETRYING')" in text
-    assert "return attempt && max ? `${state} (${attempt}/${max})` : state;" in text
-    assert "if (state !== 'WORKING') return state;" in text
-    assert "const queueCount = Math.max(1, Number(worker?.taskQueueLength || 0));" in text
-    assert "return `${state} (${queueCount})`;" in text
+    assert "return `BUSY ${this.workerElapsed(worker)}`;" in text
+    assert "workerElapsed(worker)" in text
+    assert "started_at: s.started_at," in text
+    assert "this._workerTimer = setInterval(() => { this.now = Date.now(); }, 1000);" in text
     assert "workerStatusClass(worker)" in text
+
+
+def test_leftpane_worker_status_is_clickable_and_hides_idle():
+    text = LEFTPANE_PATH.read_text(encoding="utf-8")
+    assert 'v-if="showWorkerStatus(w)"' in text
+    assert "'status-pill-clickable': isWorkingWorker(w) || isServiceWorkerType(w)" in text
+    assert '@click.stop="onWorkerStatusClick(w)"' in text
+    assert "this.$emit('open-focus', worker.slot);" in text
 
 
 def test_leftpane_worker_roster_uses_grid_single_worker_menu_actions():
@@ -141,18 +148,25 @@ const layout = {
   slots: [
     { name: 'Paused worker', type: 'ai', state: 'idle', paused: true, task_queue: [] },
     { name: 'Manual held', type: 'ai', state: 'idle', paused: false, activation: 'manual', task_queue: ['t1'] },
-    { name: 'Working worker', type: 'ai', state: 'working', paused: false, task_queue: ['t2', 't3'] },
+    { name: 'Working worker', type: 'ai', state: 'working', paused: false, started_at: '2026-10-26T12:00:00Z', task_queue: ['t2', 't3'] },
   ],
 };
 const config = { grid: { cols: 3 } };
 const component = context.LeftPane;
-const self = { layout, config };
+const self = { layout, config, now: new Date('2026-10-26T12:01:05Z').getTime() };
 const workers = component.computed.workerList.call(self);
 const labels = workers.map(w => ({
   name: w.name,
   paused: w.paused,
   activation: w.activation,
-  label: component.methods.workerStatusLabel(w),
+  label: component.methods.workerStatusLabel.call({
+    now: self.now,
+    workerState: component.methods.workerState,
+    workerType: component.methods.workerType,
+    isServiceWorkerType: component.methods.isServiceWorkerType,
+    isWorkingWorker: component.methods.isWorkingWorker,
+    workerElapsed: component.methods.workerElapsed,
+  }, w),
   statusClass: component.methods.workerStatusClass(w),
 }));
 process.stdout.write(JSON.stringify(labels));
@@ -170,7 +184,7 @@ process.stdout.write(JSON.stringify(labels));
     assert labels["Paused worker"]["statusClass"] == "idle"
     assert labels["Manual held"]["activation"] == "manual"
     assert labels["Manual held"]["label"] == "WAITING FOR RUN"
-    assert labels["Working worker"]["label"] == "WORKING (2)"
+    assert labels["Working worker"]["label"] == "BUSY 1m 5s"
 
 
 def test_leftpane_worker_menu_rules_match_grid_worker_types():
