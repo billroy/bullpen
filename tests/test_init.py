@@ -27,7 +27,7 @@ class TestInitWorkspace:
         with open(config_path) as f:
             config = json.load(f)
         assert config == DEFAULT_CONFIG
-        assert config["config_schema_version"] == CONFIG_SCHEMA_VERSION == 1
+        assert config["config_schema_version"] == CONFIG_SCHEMA_VERSION == 2
         assert "agent_timeout_seconds" not in config
         assert DEFAULT_AGENT_TIMEOUT_SECONDS == 1200
 

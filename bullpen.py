@@ -533,13 +533,17 @@ def run_config_migrate_cli(args):
         format_migration_report,
         migrate_workspace_configs,
     )
-    from server.init import DEFAULT_AGENT_TIMEOUT_SECONDS
+    from server.init import (
+        DEFAULT_AGENT_TIMEOUT_SECONDS,
+        DEFAULT_CHAT_TIMEOUT_SECONDS,
+    )
 
     report = migrate_workspace_configs(
         registry_path=args.config_migrate_registry,
         scan_roots=args.config_migrate_scan_roots,
         apply=args.config_migrate_apply,
         default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        default_chat_timeout_seconds=DEFAULT_CHAT_TIMEOUT_SECONDS,
     )
     if args.config_migrate_output == "json":
         print(json.dumps(report, indent=2, sort_keys=True))

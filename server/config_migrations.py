@@ -11,8 +11,9 @@ from server.persistence import read_json, write_json
 
 
 CONFIG_SCHEMA_VERSION_KEY = "config_schema_version"
-CURRENT_CONFIG_SCHEMA_VERSION = 1
+CURRENT_CONFIG_SCHEMA_VERSION = 2
 LEGACY_AGENT_TIMEOUT_SECONDS = 600
+LEGACY_CHAT_TIMEOUT_SECONDS = 60
 
 _SCAN_PRUNE_DIRS = {
     ".git",
@@ -46,14 +47,20 @@ def _config_version(config):
     return raw
 
 
-def plan_config_migration(config, *, default_agent_timeout_seconds):
+def plan_config_migration(
+    config,
+    *,
+    default_agent_timeout_seconds,
+    default_chat_timeout_seconds,
+):
     """Return the deterministic migration plan for one parsed config.
 
     Schema version 0 persisted the then-global 600-second agent timeout into
     every workspace. Version 1 removes that legacy value so the workspace
-    inherits the application default. Non-600 values are treated as
-    intentional overrides and preserved. Once a config is at version 1, an
-    explicit 600-second value is likewise preserved.
+    inherits the application default. Version 2 likewise removes the former
+    persisted 60-second Agent Chat default. Other timeout values are treated
+    as intentional overrides and preserved. Once a config has passed the
+    relevant migration, an explicit legacy value is likewise preserved.
     """
     if not isinstance(config, dict):
         raise ConfigMigrationError("workspace config must be a JSON object")
@@ -90,6 +97,33 @@ def plan_config_migration(config, *, default_agent_timeout_seconds):
         )
         version = 1
 
+    if version == 1:
+        if updated.get("chat_timeout_seconds") == LEGACY_CHAT_TIMEOUT_SECONDS:
+            updated.pop("chat_timeout_seconds")
+            changes.append(
+                {
+                    "key": "chat_timeout_seconds",
+                    "from": LEGACY_CHAT_TIMEOUT_SECONDS,
+                    "to": None,
+                    "effective": default_chat_timeout_seconds,
+                    "reason": (
+                        "remove persisted legacy default and inherit "
+                        "application default"
+                    ),
+                }
+            )
+
+        updated[CONFIG_SCHEMA_VERSION_KEY] = 2
+        changes.append(
+            {
+                "key": CONFIG_SCHEMA_VERSION_KEY,
+                "from": 1,
+                "to": 2,
+                "reason": "record completed workspace config migrations",
+            }
+        )
+        version = 2
+
     return {
         "from_version": from_version,
         "to_version": version,
@@ -104,12 +138,14 @@ def migrate_workspace_config(
     *,
     apply,
     default_agent_timeout_seconds,
+    default_chat_timeout_seconds,
 ):
     """Plan or apply migrations for one workspace config path."""
     config = read_json(config_path)
     plan = plan_config_migration(
         config,
         default_agent_timeout_seconds=default_agent_timeout_seconds,
+        default_chat_timeout_seconds=default_chat_timeout_seconds,
     )
     if apply and plan["needs_migration"]:
         write_json(config_path, plan["updated_config"])
@@ -185,6 +221,7 @@ def migrate_workspace_configs(
     scan_roots: Iterable[str] = (),
     apply=False,
     default_agent_timeout_seconds,
+    default_chat_timeout_seconds,
 ):
     """Plan or apply config migrations across discovered workspaces."""
     scan_roots = list(scan_roots)
@@ -220,6 +257,7 @@ def migrate_workspace_configs(
                     config_path,
                     apply=apply,
                     default_agent_timeout_seconds=default_agent_timeout_seconds,
+                    default_chat_timeout_seconds=default_chat_timeout_seconds,
                 )
                 if not plan["needs_migration"]:
                     status = "current"
@@ -253,6 +291,7 @@ def migrate_workspace_configs(
         "mode": "apply" if apply else "dry-run",
         "config_schema_version": CURRENT_CONFIG_SCHEMA_VERSION,
         "default_agent_timeout_seconds": default_agent_timeout_seconds,
+        "default_chat_timeout_seconds": default_chat_timeout_seconds,
         "registry_path": registry_path,
         "scan_roots": list(scan_roots),
         "discovery_error": discovery_error,
@@ -268,6 +307,7 @@ def format_migration_report(report):
         f"Workspace config migration ({report['mode']})",
         f"Schema: {report['config_schema_version']}",
         f"Inherited agent timeout: {report['default_agent_timeout_seconds']} seconds",
+        f"Inherited chat timeout: {report['default_chat_timeout_seconds']} seconds",
         (
             "Summary: "
             f"{summary['total']} total, "
@@ -283,7 +323,10 @@ def format_migration_report(report):
         lines.append(f"[{item['status']}] {item['workspace']}")
         for change in item.get("changes", []):
             destination = change["to"]
-            if change["key"] == "agent_timeout_seconds" and destination is None:
+            if (
+                change["key"] in {"agent_timeout_seconds", "chat_timeout_seconds"}
+                and destination is None
+            ):
                 destination = f"inherited ({change['effective']})"
             lines.append(f"  {change['key']}: {change['from']} -> {destination}")
         if item.get("error"):

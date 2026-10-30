@@ -27,6 +27,7 @@ DEFAULT_WORKER_PILL_STYLES = {
 }
 
 DEFAULT_AGENT_TIMEOUT_SECONDS = 1200
+DEFAULT_CHAT_TIMEOUT_SECONDS = 1200
 CONFIG_SCHEMA_VERSION = CURRENT_CONFIG_SCHEMA_VERSION
 
 DEFAULT_CONFIG = {
@@ -49,7 +50,7 @@ DEFAULT_CONFIG = {
         {"key": "done", "label": "Done", "color": "#10B981"},
         {"key": "blocked", "label": "Blocked", "color": "#EF4444"},
     ],
-    "chat_timeout_seconds": 1200,
+    "chat_timeout_seconds": DEFAULT_CHAT_TIMEOUT_SECONDS,
     "max_prompt_chars": 100000,
 }
 
@@ -93,6 +94,7 @@ def init_workspace(workspace):
             config_path,
             apply=True,
             default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+            default_chat_timeout_seconds=DEFAULT_CHAT_TIMEOUT_SECONDS,
         )
 
     # layout.json — only create if missing

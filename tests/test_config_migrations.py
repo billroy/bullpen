@@ -8,7 +8,16 @@ from server.config_migrations import (
     migrate_workspace_configs,
     plan_config_migration,
 )
-from server.init import DEFAULT_AGENT_TIMEOUT_SECONDS
+from server.init import (
+    DEFAULT_AGENT_TIMEOUT_SECONDS,
+    DEFAULT_CHAT_TIMEOUT_SECONDS,
+)
+
+
+MIGRATION_DEFAULTS = {
+    "default_agent_timeout_seconds": DEFAULT_AGENT_TIMEOUT_SECONDS,
+    "default_chat_timeout_seconds": DEFAULT_CHAT_TIMEOUT_SECONDS,
+}
 
 
 def _write_config(workspace, config):
@@ -22,35 +31,60 @@ def _write_config(workspace, config):
 def test_plan_removes_legacy_default_and_uses_inheritance():
     plan = plan_config_migration(
         {"name": "legacy", "agent_timeout_seconds": 600},
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
 
     assert plan["needs_migration"] is True
     assert plan["from_version"] == 0
     assert plan["to_version"] == CURRENT_CONFIG_SCHEMA_VERSION
     assert "agent_timeout_seconds" not in plan["updated_config"]
-    assert plan["updated_config"]["config_schema_version"] == 1
+    assert plan["updated_config"]["config_schema_version"] == 2
     assert plan["changes"][0]["effective"] == 1200
 
 
 def test_plan_preserves_custom_legacy_override():
     plan = plan_config_migration(
         {"agent_timeout_seconds": 900},
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
 
     assert plan["updated_config"]["agent_timeout_seconds"] == 900
-    assert plan["updated_config"]["config_schema_version"] == 1
+    assert plan["updated_config"]["config_schema_version"] == 2
 
 
 def test_plan_preserves_missing_timeout_as_inheritance():
     plan = plan_config_migration(
         {"name": "already inherited"},
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
 
     assert "agent_timeout_seconds" not in plan["updated_config"]
-    assert plan["updated_config"]["config_schema_version"] == 1
+    assert plan["updated_config"]["config_schema_version"] == 2
+
+
+def test_plan_removes_legacy_chat_default_and_uses_inheritance():
+    plan = plan_config_migration(
+        {"config_schema_version": 1, "chat_timeout_seconds": 60},
+        **MIGRATION_DEFAULTS,
+    )
+
+    assert plan["needs_migration"] is True
+    assert plan["from_version"] == 1
+    assert plan["to_version"] == CURRENT_CONFIG_SCHEMA_VERSION
+    assert "chat_timeout_seconds" not in plan["updated_config"]
+    assert plan["updated_config"]["config_schema_version"] == 2
+    assert plan["changes"][0]["effective"] == 1200
+
+
+def test_current_schema_preserves_explicit_60_second_chat_override():
+    config = {
+        "config_schema_version": CURRENT_CONFIG_SCHEMA_VERSION,
+        "chat_timeout_seconds": 60,
+    }
+    plan = plan_config_migration(config, **MIGRATION_DEFAULTS)
+
+    assert plan["needs_migration"] is False
+    assert plan["updated_config"] == config
 
 
 def test_current_schema_preserves_explicit_600_override():
@@ -60,7 +94,7 @@ def test_current_schema_preserves_explicit_600_override():
     }
     plan = plan_config_migration(
         config,
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
 
     assert plan["needs_migration"] is False
@@ -84,7 +118,7 @@ def test_multi_workspace_dry_run_and_apply_are_idempotent(tmp_path):
         registry_path=str(registry),
         scan_roots=[str(tmp_path / "projects")],
         apply=False,
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
 
     assert dry_run["summary"] == {
@@ -101,20 +135,20 @@ def test_multi_workspace_dry_run_and_apply_are_idempotent(tmp_path):
         registry_path=str(registry),
         scan_roots=[str(tmp_path / "projects")],
         apply=True,
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
 
     assert applied["summary"]["migrated"] == 2
     for path in (registered_path, discovered_path):
         config = json.loads(path.read_text())
-        assert config["config_schema_version"] == 1
+        assert config["config_schema_version"] == 2
         assert "agent_timeout_seconds" not in config
 
     repeated = migrate_workspace_configs(
         registry_path=str(registry),
         scan_roots=[str(tmp_path / "projects")],
         apply=True,
-        default_agent_timeout_seconds=DEFAULT_AGENT_TIMEOUT_SECONDS,
+        **MIGRATION_DEFAULTS,
     )
     assert repeated["summary"]["current"] == 2
     assert repeated["summary"]["migrated"] == 0
@@ -161,5 +195,5 @@ def test_config_migrate_cli_apply_updates_config(tmp_path, capsys):
     assert report["mode"] == "apply"
     assert report["summary"]["migrated"] == 1
     config = json.loads(config_path.read_text())
-    assert config["config_schema_version"] == 1
+    assert config["config_schema_version"] == 2
     assert "agent_timeout_seconds" not in config
