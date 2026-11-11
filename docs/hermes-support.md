@@ -7,8 +7,8 @@ Normative defaults: [Open issues](#open-issues) is the single source of truth fo
 defaults. Other sections explain context; if wording conflicts, Open issues wins
 and should be updated first.
 
-Outstanding review items: [Review issues](#review-issues) #11 (version pinning)
-and #12 (editorial consolidation).
+Outstanding review items: [Review issues](#review-issues) #11–#12 from the
+first pass and #13–#22 from the second pass.
 
 ## Objective
 
@@ -370,6 +370,13 @@ markers.
 - Exclude non-chat rows when the source marks them (generation, embedding, TTS,
   rerank). The curated manifest and OpenRouter filtered catalog already do this.
 
+> **REVIEW (PASS 2):** Reconcile “only authenticated providers appear” with
+> the repeated “picker is never empty” acceptance criterion. A fresh or offline
+> installation with no detectable credentials can legitimately have zero
+> visible providers. Define the empty-state contract (for example, show curated
+> providers disabled with setup guidance plus free text) rather than requiring
+> an impossible non-empty authenticated list.
+
 **Refresh and caching.**
 
 - Default TTL is 1 hour, matching Hermes' provider cache; read
@@ -470,6 +477,12 @@ top:
   the `read` Bullpen profile; chat uses `interactive`.
   `BULLPEN_HERMES_MCP_MODE` remains an explicit deployment override rather than
   the primary mechanism.
+
+> **REVIEW (PASS 2):** Define override precedence and fail-closed behavior.
+> Allowing `BULLPEN_HERMES_MCP_MODE=merge` to relax an untrusted/chat run would
+> invalidate the security invariant stated below. The deployment override
+> should be tightening-only for those modes, or an explicitly named unsafe
+> escape hatch that cannot be enabled accidentally.
 
 ```python
 def merge_hermes_mcp_config(config, bullpen_server, *, bp_dir, mode="merge"):
@@ -599,6 +612,12 @@ class AgentLineFormatter:
 `events.py` call `close()` in a `finally` block after stdout drains and before
 `finalize_env()`. `close()` must be idempotent and never raise; a formatter
 exception is logged and the run continues. The Hermes formatter:
+
+> **REVIEW (PASS 2):** Specify the return/emission contract for both `feed()`
+> and `close()`. `close()` is said to “emit” a final fragment, but the interface
+> has no return type or callback and the caller is not told to append the value
+> to `combined_lines`, focus output, or chat batches. Without that contract the
+> EOF fix can still silently discard the buffered text.
 
 - buffers `text` deltas to line or 2 KB boundaries,
 - flushes pending text **before** `tool_use`, `tool_result`, and unknown
@@ -766,6 +785,14 @@ cleanup_path)` runs before the caller deletes that path. The three call sites
 optional `trust_mode` and `chat` keywords on `prepare_env()` so Hermes can
 select its MCP mode and Bullpen profile. Existing adapters ignore them.
 
+> **REVIEW (PASS 2):** This is not backward-compatible as written. Claude,
+> OpenCode, and Antigravity override `prepare_env()` with signatures that do not
+> accept these keywords, so passing them from shared call sites raises
+> `TypeError`; changing only the base method does not make subclasses ignore
+> kwargs. Either update every override to accept the new keyword-only arguments
+> (and test third-party adapters), branch the call for Hermes, or replace the
+> growing signature with a run-context object.
+
 | Provider | Isolation | Auth/config | MCP injection | Finalize |
 |----------|-----------|-------------|---------------|----------|
 | Claude | Temp config dir; OAuth refresh lock | Copies `.credentials.json` into `CLAUDE_CONFIG_DIR` | Temp JSON via `--mcp-config` | Syncs refreshed credentials back |
@@ -881,6 +908,13 @@ threat model above. `skills/`, `SOUL.md`, and `MEMORY.md` are not linked because
 `--ignore-rules` disables their injection. If a provider plugin cannot run from
 a symlinked tree, document the explicit "use real Hermes home" opt-in.
 
+> **REVIEW (PASS 2):** The untrusted/chat boundary still loads the plugin tree.
+> Hermes plugins are executable Python and can register tools during
+> initialization, so `bullpen-only` only closes MCP; it does not prevent plugin
+> startup code or plugin-defined behavior. Do not link/load plugins in
+> untrusted/chat by default unless a compatibility test proves they are needed
+> and the threat model explicitly accepts their execution.
+
 `finalize_env()` syncs credentials with compare-and-swap, not a whole-file copy:
 
 - At copy time, record each source credential file's content hash, mtime, and
@@ -894,6 +928,14 @@ a symlinked tree, document the explicit "use real Hermes home" opt-in.
   - both changed in a structured store (`auth.json`, `credentials.json`) ->
     merge per provider key, preferring the entry with the newer
     `expires_at`/`updated_at`; if the schema is opaque, keep the source.
+
+> **REVIEW (PASS 2):** The decision tree overlaps: “source changed” already
+> covers “both changed,” so an implementation could discard the temp update
+> before reaching the merge case. Define all four source/temp states relative
+> to the snapshot, including temp unchanged and source missing/deleted. Also
+> specify schema/version validation before provider-key merges; timestamp-only
+> merging can combine fields from incompatible OAuth records.
+
 - Treat `mcp-tokens/` per file with the same compare-and-swap; never delete a
   source token.
 - Never sync `config.yaml` or `.env`.
@@ -1015,6 +1057,13 @@ Use two modes, in this order:
 2. **Auto-start a private backend.** If no reusable backend is found and
    auto-start is enabled, start a headless `hermes serve` with a pinned token,
    fetch the catalog, and stop it.
+
+> **REVIEW (PASS 2):** Constrain `BULLPEN_HERMES_DASHBOARD_URL`. As written it
+> creates an authenticated server-side fetch and token-scraping path to an
+> arbitrary operator-supplied URL. Require loopback by default, reject
+> redirects and credentialed URLs, pin the host across status/root/API calls,
+> and require an explicit unsafe/remote opt-in with HTTPS. Never forward a
+> scraped token to a different origin.
 
 Build an ephemeral **discovery home** for `hermes serve`: copy `config.yaml`
 (with `mcp_servers: {}`), `.env`, `auth.json`, `credentials.json`,
@@ -1159,6 +1208,15 @@ safe:
 - Orphan resolution requires the current boot identity and the recorded
   `run_id` to match; never kill from PID plus command-line matching alone. If
   ownership is ambiguous, leave it and report a warning.
+
+> **REVIEW (PASS 2):** A `run_id` stored only in the state file proves nothing
+> about the live PID. Define how it is bound to and verified against the
+> supervisor (for example, an argv marker plus process start time, or an
+> inherited identity channel). Also resolve the multi-process contradiction:
+> one state filename per home/profile cannot represent the “second process
+> starts its own backend” behavior described below without overwriting the
+> first owner's record. Use per-owner state files or elect a single owner.
+
 - Do **not** call `hermes serve --stop` automatically. It is scoped to the
   Hermes home, not to our process, so it could stop a backend the user started.
   Offer the command as a manual recovery hint instead.
@@ -1491,6 +1549,13 @@ Docker (`Dockerfile`):
    selection, MCP, and troubleshooting.
 5. Update README provider lists.
 
+> **REVIEW (PASS 2):** Items 1–3 cannot be deferred to Phase 6: Phase 1 already
+> claims structured failure dispatch, trust hardening, isolated state, and
+> corresponding v1 safety guarantees. Move those items and their tests into
+> Phase 1, leaving Phase 6 for additional hardening, or weaken the earlier phase
+> acceptance criteria. The current plan can otherwise ship v1 before its own
+> required controls exist.
+
 ## Compatibility and prerequisites
 
 The Hermes surfaces used here are external contracts and must be version-gated.
@@ -1506,6 +1571,14 @@ implementation and update it when Hermes changes.
 | `provider_models_cache.json` shape | 0.19.0 | fixture | manifest/config |
 | `--yolo`, `--toolsets safe,bullpen` | 0.19.0 | `hermes chat --help` + capability test | `approvals.mode: off` / bullpen-only |
 | Installer/ref | pinned artifact | checksum + version assertion | build failure |
+
+> **REVIEW (PASS 2):** Split the `--yolo` and `--toolsets` rows and fail
+> closed. `approvals.mode: off` is a valid fallback for missing `--yolo`, but
+> `bullpen-only` restricts only MCP and is not a fallback for missing/ignored
+> `--toolsets`; Hermes' default CLI toolset includes file and terminal tools.
+> If the restricted toolset cannot be positively verified, untrusted workers
+> and Agent Chat must refuse to start. These execution capabilities are a Phase
+> 1 gate, not a Phase 3 discovery gate.
 
 - Add `BULLPEN_HERMES_MIN_VERSION` (provisional `0.19.0`) and
   `BULLPEN_HERMES_MAX_TESTED_VERSION` (set after Phase 3).
@@ -1998,8 +2071,9 @@ proposal the implementation will follow unless review overrides it.
 
 ## Review issues
 
-Status marks reflect the current revision. 10 items are addressed; #11 and #12
-remain open and are also flagged at the top of the document.
+Status marks reflect the current revision. First-pass items #1–#10 are
+addressed; #11–#12 and second-pass items #13–#22 remain open and are flagged at
+the top of the document.
 
 1. **Separate the core adapter from enhanced discovery.** The execution
    adapter is a bounded provider-parity change; the auto-started discovery
@@ -2098,3 +2172,68 @@ remain open and are also flagged at the top of the document.
     contradictory requirements.
     **Status: open.** Open issues is now designated normative; editorial
     consolidation of repeated defaults remains.
+
+### Second review pass
+
+13. **Define a truthful empty-catalog state.** “Only authenticated providers
+    appear” conflicts with “the picker is never empty” for a fresh, offline, or
+    unauthenticated installation. Specify whether curated providers appear
+    disabled with setup guidance, whether free text alone satisfies the
+    criterion, and what `status`/`error` the UI receives.
+    **Status: open.**
+
+14. **Make MCP-mode overrides tightening-only.** An environment override must
+    not silently change an untrusted/chat run from `bullpen-only` to `merge`.
+    Define precedence and either prohibit relaxation or require an explicitly
+    unsafe, separately named opt-in.
+    **Status: open.**
+
+15. **Define formatter output ownership.** Give `feed()` and `close()` explicit
+    return types (or an emission callback) and require callers to append and
+    emit close-time fragments through worker and chat output paths. Idempotence
+    alone does not prevent buffered output loss.
+    **Status: open.**
+
+16. **Fix the `prepare_env()` extension contract.** Existing adapter overrides
+    do not accept `trust_mode`/`chat`, so shared keyword calls raise `TypeError`.
+    Update every implementation and extension contract, branch for Hermes, or
+    introduce a run-context object.
+    **Status: open.**
+
+17. **Exclude plugins from restricted runs by default.** Plugin initialization
+    executes code and can register tools independently of MCP. Do not link/load
+    the user's plugin tree for untrusted workers or chat unless the required
+    plugin and its security implications are explicitly validated.
+    **Status: open.**
+
+18. **Make credential CAS a complete decision table.** Distinguish source-only,
+    temp-only, both-changed, unchanged, missing, and deleted cases relative to
+    the snapshot. Validate store schema/version before provider-key merging;
+    otherwise keep the newer source without attempting a structural merge.
+    **Status: open.**
+
+19. **Constrain existing-dashboard reuse.** Restrict the dashboard URL to
+    loopback by default, reject redirects and embedded credentials, pin the
+    origin across all calls, and never forward a scraped token cross-origin.
+    Remote HTTPS reuse should require an explicit opt-in.
+    **Status: open.**
+
+20. **Bind runtime ownership to the live process.** A `run_id` stored only in a
+    state file cannot authenticate a PID. Specify a verifiable process identity
+    and creation time, and use per-owner state files or single-owner election so
+    multiple Bullpen processes cannot overwrite one home/profile record.
+    **Status: open.**
+
+21. **Fail closed when restricted toolsets are unavailable.** Separate `--yolo`
+    compatibility from `--toolsets`. `approvals.mode: off` can replace the
+    former; `bullpen-only` cannot replace the latter because built-in file and
+    terminal tools remain. Untrusted/chat runs must refuse to start unless the
+    restricted capability is positively verified.
+    **Status: open.**
+
+22. **Align gates with the implementation phases.** Execution-version checks,
+    failure classification, trust hardening, and session cleanup are Phase 1
+    requirements, not Phase 3/6 follow-ups. Move their gates and tests earlier
+    so “core execution parity” cannot ship before its required safety and retry
+    behavior.
+    **Status: open.**
