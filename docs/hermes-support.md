@@ -1,809 +1,297 @@
 # Hermes support
 
-Status: proposal
-Last updated: 2026-11-11
-
-Normative defaults: [Open issues](#open-issues) is the single source of truth for
-defaults. Other sections explain context; if wording conflicts, Open issues wins
-and should be updated first.
+Status: implementation proposal
+Last updated: 2026-11-12
 
 ## Objective
 
 Add Hermes (`hermes`, the Nous Research `hermes-agent` CLI) as a first-class
-Bullpen AI provider alongside `antigravity`, `claude`, `codex`, and `opencode`.
+Bullpen AI provider alongside Antigravity, Claude, Codex, and OpenCode.
 
-The goal is provider parity, not a Hermes-specific workflow. A user should be
-able to:
+Hermes support should follow Bullpen's existing process-adapter model:
 
-- pick "Hermes" in the worker provider dropdown,
-- choose or type a model,
-- assign a ticket and watch the agent stream in the focus view,
-- get the same ticket lifecycle, usage reporting, MCP ticket tools, retries,
-  cancellation, and auto-commit behavior as the existing providers,
-- use Agent Chat with Hermes.
+- run one non-interactive CLI process for each worker or Agent Chat turn,
+- send the assembled Bullpen prompt on stdin,
+- stream readable assistant and tool activity,
+- expose Bullpen MCP tools,
+- collect the final result and token usage,
+- use the existing ticket lifecycle, retries, cancellation, and auto-commit
+  behavior.
 
-This proposal describes the functional surface, the adapter design, deployment
-changes, testing, and the issues that must be resolved before implementation.
+The integration is intentionally limited to adapting the Hermes CLI. Bullpen
+does not reproduce Hermes's model catalog service, gateway, plugin system,
+dashboard, or provider-specific discovery logic.
 
-## Summary and recommendation
+## Design principles
 
-Hermes is a strong fit for Bullpen's process-backed adapter model. Its
-`hermes chat --oneshot --query-file - --format stream-json` path is close to a
-drop-in counterpart to `claude --print --output-format stream-json`:
+1. **Keep the adapter comparable to OpenCode.** Hermes-specific code is
+   justified only where the CLI contract differs: YAML-based configuration,
+   incremental text deltas, provider-plus-model selection, and non-interactive
+   tool restrictions.
+2. **One execution path.** Workers and Agent Chat use
+   `hermes chat --oneshot`; there is no Bullpen-native Hermes loop or direct
+   provider API path.
+3. **Bullpen owns only its MCP entry.** A run exposes Bullpen MCP tools and no
+   user-configured MCP servers. This matches the isolated configuration used by
+   the OpenCode adapter and avoids launching unrelated services.
+4. **Hermes owns authentication.** Bullpen reads/copies the minimum Hermes state
+   needed for a run but does not broker, inspect deeply, or persist secrets in a
+   workspace.
+5. **Model discovery is advisory.** Existing local Hermes cache/config data may
+   populate suggestions. Free-text provider and model entry always remains
+   available. Discovery failure never blocks a configured run.
+6. **No managed background services.** Bullpen does not start or adopt
+   `hermes serve`, scrape dashboard tokens, or probe provider APIs.
 
-- non-interactive one-shot execution with the prompt on stdin,
-- line-delimited JSON events on stdout,
-- explicit terminal `result` record with `exit_code`, final `text`, and token
-  usage,
-- structured tool events,
-- MCP server configuration in `config.yaml`,
-- a local CLI under the user's own account/credentials.
+## Scope
 
-Model discovery is also stronger than the CLI reference implies. Hermes exposes
-the backend's picker through `GET /api/model/options`, persists picker catalogs
-in `$HERMES_HOME/provider_models_cache.json`, and publishes a curated manifest
-for OpenRouter and Nous. Combined, those give Bullpen an OpenCode-class catalog
-without requiring the user to run a dashboard.
+### Included in the first cut
 
-Recommendation: implement Hermes as a `ProcessAgentAdapter`, reusing the
-Claude adapter's shape and the OpenCode adapter's isolated-run/env handling.
-Split delivery into two independently accepted milestones:
+- Hermes in worker and Agent Chat provider selectors.
+- Binary discovery and setup guidance.
+- Provider and model selection, including custom values.
+- Non-interactive one-shot execution with JSONL streaming.
+- Bullpen-only MCP configuration with trust-specific tool profiles.
+- Non-interactive approval handling and bounded turns.
+- Per-run configuration isolation.
+- Assistant text and tool activity in the focus view.
+- Terminal result, usage, retry, failure, and cancellation mapping.
+- Local installation support and an opt-in deployment path for Docker and
+  Microsandbox.
+- Unit fixtures plus a real-CLI compatibility smoke test when Hermes is
+  installed.
 
-1. **Core execution parity (v1).** Provider registration, adapter, auth/config
-   isolation, MCP overlay, non-interactive approvals, usage, streaming, and a
-   model picker backed by `provider_models_cache.json`, the curated manifest,
-   free text, and optional provider probes. No supervised backend is required.
-2. **Enhanced catalog discovery.** Auto-start `hermes serve`, query
-   `/api/model/options`, and add the richer lifecycle and metadata path. This
-   ships behind `BULLPEN_HERMES_AUTOSTART_DISCOVERY` (default off until its
-   acceptance criteria pass). Cache/manifest discovery remains a supported
-   degraded mode, not an error path.
+### Not included in the first cut
 
-Do not build a separate execution path. Each milestone has its own acceptance
-criteria and failure budget; see [Success criteria](#success-criteria).
+- Starting, supervising, reusing, or stopping `hermes serve` or the dashboard.
+- Fetching the remote curated manifest.
+- Calling provider `/models` endpoints.
+- A Bullpen-managed persistent model catalog or stale-while-revalidate cache.
+- Preserving user-configured MCP servers or syncing `mcp-tokens/`.
+- Loading Hermes plugins, skills, memory, `SOUL.md`, or workspace rule files.
+- Displaying or editing auxiliary-model or Mixture-of-Agents assignments.
+- Setting the user's Hermes default model.
+- Managing Hermes authentication flows in the Bullpen UI.
+- Native Hermes session continuation.
 
-The primary blockers are configuration isolation (`HERMES_HOME`, credentials,
-MCP), trust-to-toolset mapping (approvals are always bypassed), deployment size,
-and the discovery backend lifecycle (starting and reliably stopping `hermes
-serve`). The catalog work is design-heavy but well supported by documented APIs
-and caches. Those are covered in [Open issues](#open-issues).
+These features require separate evidence that they materially improve Bullpen
+workflows before they are added.
 
-## What Hermes provides
+## Hermes CLI contract
 
-Verified from the current Hermes CLI reference and MCP docs:
+The supported execution command is:
 
-- Entrypoint: `hermes`, with a legacy single-query runner `hermes-agent`.
-- One-shot chat:
+```bash
+hermes chat --oneshot --query-file - --format stream-json
+```
 
-  ```bash
-  hermes chat --oneshot --query-file - --format stream-json
-  ```
+The integration relies on the following Hermes behavior, verified against
+Hermes 0.23.1:
 
-- `--query-file -` reads the prompt from stdin. `--format stream-json` requires
-  `-q` / `--query` or `--query-file`, implies quiet mode, and writes one JSON
-  object per stdout line. Diagnostics and the `session_id:` line stay on
-  stderr.
-- Per-run overrides: `--model`, `--provider`, `--max-turns`, `--toolsets`,
-  `--yolo`, `--ignore-rules`, `--ignore-user-config`, `--source`.
-- Scripted one-shot alternative: `hermes -z "<prompt>"`, which returns only the
-  final answer and supports `--usage-file`. It does not emit structured tool
-  events, so it is not the primary worker path.
-- MCP servers live under `mcp_servers` in `$HERMES_HOME/config.yaml`; stdio
-  servers support `command`, `args`, `cwd`, `env`, and `tools.include` /
-  `tools.exclude` filtering.
-- Provider authentication is Hermes-owned: API keys in `$HERMES_HOME/.env`,
-  OAuth credentials managed by `hermes auth`, `hermes model`, or
-  `hermes setup --portal`.
-- Installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`
-  (Windows: `install.ps1`). Deployment must pin/verify this artifact rather than
-  pipe it unpinned. POSIX installs the launcher at `~/.local/bin/hermes`, a source
-  checkout at `~/.hermes/hermes-agent`, and user data at `~/.hermes`.
-  `HERMES_HOME` selects the user data directory.
+- `--query-file -` reads the prompt from stdin.
+- `--format stream-json` emits one JSON object per stdout line.
+- diagnostics and the `session_id:` line are written to stderr.
+- a terminal `result` event contains the final text, exit code, token usage,
+  duration, and optional error.
+- `--provider` and `--model` select the route for a run without changing the
+  user's default configuration.
+- `--yolo` disables interactive approval prompts.
+- `--toolsets` restricts tools available to an untrusted or chat run.
+- `--ignore-rules` prevents Hermes rules, skills, and memory from being added
+  to Bullpen's assembled prompt.
 
-### Model discovery surfaces
+The initial supported and maximum-tested version is Hermes 0.23.1. Older
+versions fail setup. Newer versions log a compatibility warning but may run;
+supporting a newer version requires rerunning the compatibility gates and
+updating the recorded maximum.
 
-Hermes has more usable discovery than its CLI reference suggests. There are
-four independent sources Bullpen can combine.
+### Stream events
 
-**1. Backend REST API (authoritative, documented for scripting).**
+| Event | Relevant fields | Bullpen behavior |
+|---|---|---|
+| `system` | `subtype`, `model`, `session_id` | Ignore for transcript output |
+| `text` | `text` | Buffer incremental assistant text |
+| `tool_use` | `name`, `input` | Emit a compact tool summary |
+| `tool_result` | `name`, `output`, `is_error` | Emit bounded tool output |
+| `result` | `exit_code`, `text`, `tokens`, `error`, `replay_gap` | Parse as the terminal result |
 
-The same API is served by `hermes dashboard` (browser UI plus API) and by
-`hermes serve` (headless backend, no SPA). Bullpen should use `hermes serve`
-for discovery because it is much cheaper to start: it never builds or mounts the
-web UI, supports `--port 0`, and prints a machine-readable readiness line.
+Unknown JSON events are ignored with a debug log. Non-JSON stdout is retained
+as diagnostic output and may be displayed safely. Stderr is used only as a
+fallback error source and is never treated as assistant text.
 
-`hermes dashboard` defaults to `http://127.0.0.1:9119`. Model endpoints accept
-`X-Hermes-Session-Token` (dashboard: also
-`window.__HERMES_SESSION_TOKEN__` in the SPA) and an optional
-`?profile=<name>`:
+### Exit behavior
 
-| Endpoint | Returns |
-|----------|---------|
-| `GET /api/model/options` | Authenticated providers plus each provider's curated model list |
-| `GET /api/model/auxiliary` | Current main and auxiliary model assignments |
-| `GET /api/model/info` | Current main model info |
-| `GET /api/model/recommended-default` | The model Hermes would silently land on |
-| `POST /api/model/set` | Set main or auxiliary model (`scope`, `provider`, `model`) |
+| Exit code | Meaning | Bullpen behavior |
+|---|---|---|
+| `0` | Completed | Success when a valid terminal result exists |
+| `75` | Temporary provider failure | Retry through the existing worker policy |
+| `130` | Interrupted | Cancellation; never retry |
+| other non-zero | Failure | Do not retry unless the existing text classifier identifies a retryable provider error |
 
-This is the same data behind the dashboard Models page and its Change picker,
-including `default`, `recommended`, and `free` badges. The docs explicitly call
-these endpoints useful for scripting.
+Agent Chat never retries automatically.
 
-`hermes serve` startup contract (verified against 0.23.1):
+## User experience
 
-- `hermes serve --host 127.0.0.1 --port 0` binds a free ephemeral port.
-- On success it prints `HERMES_BACKEND_READY port=<N>` to stdout, immediately
-  followed by the legacy `HERMES_DASHBOARD_READY port=<N>`. Parse the first match
-  and ignore the duplicate.
-- If a requested port is taken, it prints `BACKEND_PORT_IN_USE port=<N>` and
-  exits `75`; `--port 0` avoids that path.
-- `GET /` returns **200**, not 404: an HTML stub that inlines
-  `window.__HERMES_SESSION_TOKEN__` plus the text "web UI disabled". Do not scrape
-  it; pin the token with `HERMES_DASHBOARD_SESSION_TOKEN` instead.
-- `/api/model/*` requires the token (`401` without it). `/api/status` is public.
-- **One backend per machine, not per `HERMES_HOME`.** A second `serve` on a
-  different home prints "already running on this host" and exits. Use
-  `--isolated` for a dedicated extra instance; Bullpen must not assume per-home
-  isolation implies per-home backends.
-- A stale ownership record can refuse a new start even when `serve --status`
-  reports nothing running. Treat a refused start as a fallback trigger, not a
-  fatal error.
-- `hermes serve --status` lists running processes; `--stop` is scoped to the
-  Hermes home/profile, so it can stop a backend the user started. Bullpen should
-  kill the process tree it owns and reserve `--stop` for operator recovery.
+### Provider and model selection
 
-**2. On-disk caches (fast, offline, no server required).**
+Hermes appears in the existing worker and Agent Chat provider selectors.
+Selecting it shows:
 
-The dashboard, TUI, and CLI pickers read these files:
+- a provider field,
+- a searchable model suggestion field,
+- free-text entry for both fields,
+- a setup hint when no local suggestions are available.
 
-- `$HERMES_HOME/provider_models_cache.json` — live per-provider catalogs from
-  the same code path as the picker. Shape is a dict keyed by normalized
-  provider slug, each row `{fp, at, models: [...], fallback?: true}`. `fp` is a
-  credential fingerprint, `at` is the fetch epoch, and entries have a 1-hour TTL
-  with stale-while-revalidate up to 7 days. Only non-empty results are cached.
-- `$HERMES_HOME/cache/model_catalog.json` — cached copy of the remote curated
-  manifest.
-- `$HERMES_HOME/cache/openrouter_curated_catalog.json` — curated OpenRouter
-  rows with picker descriptions.
-- `$HERMES_HOME/cache/nous_recommended_cache.json` — Portal-recommended models.
+Bullpen stores the selection in the existing worker `model` field as:
 
-**3. Curated remote manifest.**
+```text
+provider:model
+```
 
-`https://hermes-agent.nousresearch.com/docs/api/model-catalog.json` (source:
-`website/static/api/model-catalog.json`) is a versioned JSON manifest:
+The first colon separates the provider from the model. Additional colons remain
+part of the model ID. A model ID containing a colon therefore requires an
+explicit provider. If the stored value contains no colon, Bullpen passes only
+`--model` and Hermes uses its configured provider.
+
+Model IDs may contain slashes and are passed through unchanged.
+
+### Model suggestions
+
+Suggestions come only from local, already-materialized Hermes state:
+
+1. `$HERMES_HOME/provider_models_cache.json` for provider/model rows.
+2. `config.yaml` for the configured provider and current/default model.
+
+Bullpen performs no network access while opening the picker. It does not infer
+authentication by parsing secret values. A provider present in local Hermes
+state is shown as a suggestion, not asserted to be authenticated.
+
+The response contract is deliberately small:
 
 ```json
 {
-  "version": 1,
-  "updated_at": "2026-11-09T21:03:18Z",
-  "providers": {
-    "openrouter": {
-      "metadata": {"display_name": "OpenRouter"},
-      "models": [{"id": "z-ai/glm-5.3", "description": "default", "default": true}]
-    },
-    "nous": {"models": [{"id": "anthropic/claude-opus-5.5"}]}
-  }
+  "status": "ok",
+  "providers": [
+    {
+      "id": "openrouter",
+      "models": ["z-ai/glm-5.3", "anthropic/claude-opus-5.5"]
+    }
+  ],
+  "default": {"provider": "openrouter", "model": "z-ai/glm-5.3"},
+  "guidance": null
 }
 ```
 
-`model_catalog.url`, `model_catalog.ttl_minutes`, per-provider override URLs,
-and `model_catalog.excluded_providers` are all configurable. When the manifest
-is unreachable, Hermes falls back to its in-repo snapshot. Nous Portal exposes
-300+ models through this path.
+`status` is `ok`, `empty`, or `unavailable`. Malformed or missing cache files
+produce an empty result plus guidance; they do not raise into the worker modal.
+Duplicate provider/model rows are removed while preserving source order.
 
-**4. Provider live probes and declared lists.**
+There is no Bullpen **Refresh models** action in the first cut because Hermes
+does not expose a simple stateless model-list command comparable to
+`opencode models --refresh`. The UI directs users to Hermes's own model setup
+command when they want to refresh its catalog. Free-text entry remains enabled.
 
-For configured providers, Hermes probes the provider's `/models` endpoint using
-the configured credential. `providers.<name>` supports `api`/`base_url`,
-`api_key`, `key_env`, `api_mode`, `extra_headers`, and `discover_models: false`.
-When discovery is disabled, the provider's declared `models:` list is the
-catalog. `custom_providers` remains supported as a legacy list. This is what
-makes local models (LM Studio, Ollama) and custom gateways appear in the
-picker.
+### Authentication and setup
 
-`hermes config get model --json` returns the current main model/provider
-selection, and `hermes status` shows the active provider. There is no
-non-interactive `hermes models list` CLI equivalent; the backend endpoints and
-the on-disk caches are the supported discovery paths.
-
-### Stream-json events
-
-Verified event shapes on 0.23.1 (fields beyond `type` vary by event):
-
-| Event | Observed fields | Use in Bullpen |
-|-------|-----------------|----------------|
-| `system` | `subtype: "init"`, `model`, `session_id`, `timestamp` | Skip in focus view; optional diagnostics |
-| `text` | `text`, `timestamp` | Assistant text delta; needs aggregation |
-| `tool_use` | `name`, `input`, `timestamp` | Compact tool summary |
-| `tool_result` | `name`, `output` (capped 5000), `duration_ms`, `is_error`, `timestamp` | Tool output, truncated |
-| `result` | `session_id`, `exit_code`, `text`, `tokens`, `duration_ms`, `error`, `replay_gap`, `timestamp` | Final result, usage, failure |
-
-`text` is genuinely incremental: a three-sentence reply arrived as ~31
-single-word fragments, so buffering is required rather than cosmetic.
-
-`result` is always the terminal record, including on interruption
-(`exit_code: 130`) and when `replay_gap: true` means early `text` deltas were
-dropped. Process exit code matches `result.exit_code` for one-shot runs.
-
-Exit codes: `0` completed, `1` failed/partial/budget/no run, `130`
-interrupted, `75` temporary provider failure (rate limit, overload, 5xx,
-timeout, billing/quota) intended for requeue.
-
-## Functional proposal
-
-### Provider parity surface
-
-Hermes should be added everywhere the current providers appear:
-
-- AI worker slots and queued ticket execution.
-- Agent Chat.
-- Worker and chat provider/model selectors, with cache/manifest discovery in
-  v1 and the live backend catalog in the enhanced milestone.
-- Provider colors, pill styles, badges, and minimap dots.
-- Usage and token reporting.
-- Manager setup/auth panel.
-- Docker and Microsandbox deployment.
-- Model validation.
-- Bullpen MCP ticket tools.
-- Trust-mode hardening and retry classification.
-
-### User experience
-
-1. "Hermes" appears in the worker provider picker alongside Antigravity,
-   Claude, Codex, and OpenCode.
-2. Selecting Hermes loads the catalog picker: authenticated providers on the
-   left, a searchable model list on the right, with `default`/`recommended`/`free`
-   badges and a Refresh action. This is the same UX shape as the OpenCode
-   picker, backed by the layered catalog described below.
-3. The selected value is `provider:model` (for example
-   `anthropic:claude-sonnet-4.6`). The adapter passes `--provider` and
-   `--model`. A free-text fallback accepts any unlisted ID; if the catalog is
-   unavailable, the field still works.
-4. Profiles and system prompts are passed as the prompt, same as other
-   providers.
-5. Focus view streams tool activity live and renders final assistant text at
-   completion (see the delta aggregation issue below).
-6. Usage is captured from the terminal `result` record and shown in ticket
-   stats.
-
-### Authentication
-
-Bullpen must treat Hermes as bring-your-own installation and credentials.
-
-Supported auth paths:
-
-- Hermes OAuth/API-key setup via `hermes auth add <provider>`,
-  `hermes model`, or `hermes setup --portal`.
-- `$HERMES_HOME/.env` provider keys.
-- `$HERMES_HOME/auth.json` (OAuth credential store).
-- Provider keys already present in the Bullpen process environment.
+Users install and authenticate Hermes independently using Hermes-supported
+commands such as `hermes auth`, `hermes model`, or `hermes setup`.
 
 Bullpen must not:
 
-- bundle or broker Hermes credentials,
-- copy secrets into ticket files or workspace config,
-- log secret values in focus output or errors.
-
-Note that Hermes has its own credential store. Authenticating Claude Code
-(`~/.claude`) or Codex (`~/.codex`) does not authenticate Hermes, even when
-Hermes uses the same upstream provider.
-
-### Model selection and discovery
-
-Bullpen must match or exceed OpenCode's catalog experience. An empty model
-dropdown plus free text is not acceptable for Hermes: the provider is
-model-agnostic, so discovery is the primary UX problem.
-
-Hermes is at least as discoverable as OpenCode once the four surfaces above are
-combined. Two different orders matter: the fast response order and the refresh
-authority.
-
-| Tier | Source | Fast response | Refresh authority |
-|------|--------|---------------|-------------------|
-| A | `$HERMES_HOME/provider_models_cache.json` | First; may be stale | Never invents data; revalidated by B/C/D |
-| B | Backend `GET /api/model/options` | If already warm; otherwise background | Highest when fresh and authenticated |
-| C | Curated manifest (`model_catalog.url` or public URL) | When A/B are unavailable | Second |
-| D | Provider `/v1/models` probe + declared `models:` | Last | Third; configured providers only |
-
-**Fast response.** Return A immediately when present. If A is stale or empty,
-use B when it is already warm; otherwise return C (and D for configured
-providers not covered by C) without blocking, and start/refresh B in the
-background when auto-start is enabled. Never hold the picker open for B.
-
-**Refresh precedence and field-level conflicts.**
-
-- **Membership.** When B is fresh and authenticated, B is authoritative for the
-  providers it returns; do not add C-only models for those providers (B already
-  filtered by tool support and pricing). For providers B does not cover, union
-  A, C, and D.
-- **Deletions.** A fresh B omission removes a model that only A/C had; do not
-  resurrect it from a stale cache. A manifest version bump may also remove a
-  model.
-- **Ordering.** B order, then C curated order, then A cached order, then D.
-- **Metadata.** Resolve each field independently in B > C > A > D order.
-  Preserve `description`, `default`, `recommended`, and `free`; never synthesize
-  a `default`.
-- **Default model.** B's `/api/model/recommended-default`, then C's
-  `"default": true`, then A's recorded default. If none, leave it unset.
-- **Provider label.** B label, then C `metadata.display_name`, then the
-  provider id.
-- **Authentication.** B's authenticated set wins for display; otherwise infer
-  from `auth.json`, `.env`, and configured `providers:`. Never show an
-  unauthenticated provider unless the user asks to see all configured
-  providers.
-- **Provenance.** The response reports `source` and `stale` for the fast path,
-  plus per-provider `source` when providers came from different tiers.
-
-These rules are normative; the merge implementation must not choose a different
-default from the same inputs.
-
-**Parity with OpenCode.**
-
-| Capability | OpenCode | Hermes |
-|------------|----------|--------|
-| Primary listing | `opencode models [provider]` | Local picker caches plus `GET /api/model/options` |
-| Provider grouping | Yes | Yes |
-| Free-text custom ID | Yes | Yes |
-| Refresh | `opencode models --refresh` | Manual refresh; live backend refresh when available |
-| Metadata | Model IDs | IDs, descriptions, `default`/`recommended`/`free` badges |
-| Offline behavior | Cached catalog | Cached catalog, manifest cache, declared provider lists |
-| Requires a service | No | No; a headless backend is auto-started on demand and stopped after use |
-
-The Bullpen contract should be the intersection: provider-grouped, searchable,
-refreshable, offline-tolerant, and never a dead end. Hermes can exceed OpenCode on
-metadata because its caches and manifest carry descriptions and default
-markers.
-
-**Provider and model identity.**
-
-- The model field uses `provider:model`, matching Hermes' own `/model` syntax.
-  The colon is a delimiter only when the left side is a known provider or alias,
-  so a model ID containing a colon stays intact. This mirrors
-  `hermes_cli.models.parse_model_input()`.
-- Model IDs may contain `/` (`anthropic/claude-opus-4.7`,
-  `lmstudio/qwen/qwen3.8-27b`). Do not truncate, reject, or alias them.
-- The UI should render a provider selector and a searchable model list, with a
-  free-text fallback for unlisted IDs. This is the same shape as the OpenCode
-  picker, not a plain `<select>`.
-- Show the current selection, the provider's label, and any `default`,
-  `recommended`, or `free` badge from the catalog. Show `stale` when serving an
-  expired cache without a successful refresh.
-
-**Filtering.**
-
-- Authenticated providers appear enabled. If none authenticate, configured
-  providers appear disabled with setup guidance; the user can opt into seeing all
-  configured providers. Authentication is determined from
-  `$HERMES_HOME/auth.json`, `.env` provider keys, and `providers:` entries.
-- Honor `model_catalog.excluded_providers`.
-- Honor `discover_models: false`: use the provider's declared `models:` list and
-  never probe its endpoint.
-- Exclude non-chat rows when the source marks them (generation, embedding, TTS,
-  rerank). The curated manifest and OpenRouter filtered catalog already do this.
-
-**Empty-state contract.** If no provider authenticates:
-
-- Return `status: "unauthenticated"`, `error: null`, and a `guidance` string.
-- Show configured providers disabled with "Authenticate in Hermes" guidance.
-- Curated manifest providers may be listed disabled; they are not usable until
-  configured.
-- Free-text model entry remains enabled.
-
-"Never empty" means never a dead end: either usable models, or disabled choices
-plus setup guidance and free text.
-
-**Refresh and caching.**
-
-- Default TTL is 1 hour, matching Hermes' provider cache; read
-  `model_catalog.ttl_minutes` when present.
-- A manual **Refresh models** action bypasses Bullpen's cache and re-runs the
-  tiers. Reuse a running dashboard/backend if present; otherwise auto-start
-  `hermes serve` (or re-read the caches, refetch the manifest, and re-probe
-  configured providers if auto-start is unavailable).
-- Stale-while-revalidate: serve an expired cache immediately and refresh in the
-  background, matching Hermes' behavior. Never block the worker config modal on
-  a slow provider.
-- A provider that fails to probe contributes its declared/curated list and a
-  warning, not an empty picker.
-
-**Selection is per run.**
-
-Bullpen passes `--provider` and `--model` on each invocation. It does not need
-to mutate the user's `config.yaml` to run a worker. A future "set as Hermes
-default" action can call `POST /api/model/set` or write
-`model.provider`/`model.default`, but that is out of scope for the first
-integration.
-
-The backend's Model Settings also shows auxiliary task assignments and Mixture
-of Agents references. When a backend is available (reused or auto-started),
-Bullpen can read
-`GET /api/model/auxiliary` and display the main/aux assignments read-only in
-the provider details, so the user sees what Hermes will actually use. Bullpen
-does not edit auxiliary or MoA slots in v1; those remain Hermes configuration.
-
-### MCP integration
-
-Bullpen should expose its ticket/value tools through Hermes' `mcp_servers`
-config:
-
-```yaml
-mcp_servers:
-  bullpen:
-    command: "<python>"
-    args: ["<root>/server/mcp_tools.py", "--bp-dir", "...", "--host", "...", "--port", "..."]
-    cwd: "<root>"
-    env:
-      PYTHONPATH: "<root>"
-    enabled: true
-    trust: full
-    tools:
-      include: ["list_tickets", "get_ticket", "create_ticket", "update_ticket", "..."]
-```
-
-This is the overlay entry only. The generated run config keeps the user's other
-`mcp_servers` entries alongside it. Bullpen's entry is enabled and trusted so
-its tools work without an interactive approver, matching the Codex adapter's
-auto-approved Bullpen MCP server; user servers keep their own trust settings.
-
-Requirements:
-
-- Reuse `server/agents/mcp_config.py` (`bullpen_mcp_server_spec`) as the single
-  source of truth for command, args, cwd, env, and tool names.
-- Add a `hermes_mcp_config()` helper rather than open-coding a second spec.
-- Filter tools with `tools.include` using the profile selected for the run:
-  `read` for untrusted workers, `interactive` for chat, and `all` for trusted
-  workers (worker-specific MCP profiles can be threaded through later).
-- Hermes registers MCP tools with an `mcp_<server>_<tool>` prefix. Prompt
-  hardening and worker instructions should continue to say "use the Bullpen MCP
-  tools"; no code should assume bare tool names.
-- Write the config into the per-run `HERMES_HOME`, not the user's real
-  `~/.hermes/config.yaml`.
-
-**Merge semantics.** Hermes users may configure their own MCP servers for
-unrelated purposes. Worker isolation must preserve them and overlay Bullpen on
-top:
-
-- Start from the user's `mcp_servers` mapping and copy every non-Bullpen entry
-  verbatim, including `enabled`, `tools`, `headers`, `env`, `trust`,
-  `spend_limit`, `lazy`, and timeout settings.
-- Overlay the generated `bullpen` entry. The generated entry wins for that key.
-- If the user already has an `mcp_servers.bullpen` entry, replace it for this
-  run only. The generated entry sets `enabled: true` and `trust: full` so the
-  worker can use Bullpen tools without an approver; log a warning when the
-  original differs. The source config is never modified, so the user's manual
-  entry remains for their own Hermes use.
-- If a Bullpen-like server exists under another name and resolves to the same
-  `--bp-dir` as this workspace, suppress it for the run to avoid duplicate
-  Bullpen tools. If it points at a different `--bp-dir`, preserve it and log
-  that overlapping tool names may appear; users may legitimately run Bullpen
-  MCP servers for multiple workspaces. Do not suppress entries with
-  `enabled: false`. Log the suppressed names.
-- Preserve all other top-level config keys. If `mcp_servers` is malformed, use
-  only the generated entry and log a warning.
-- Bound preserved-server startup: if an enabled user entry has no
-  `connect_timeout`, set a worker default (for example 10 seconds) in the temp
-  copy. Never launch interactive OAuth from a worker; an unauthenticated or
-  unreachable server is logged and skipped, not allowed to hang the run.
-- Copy `$HERMES_HOME/mcp-tokens/` into the temp home only when user servers are
-  merged (trusted runs), and sync changed token files back with the same
-  compare-and-swap policy used for `auth.json`.
-- MCP mode is selected by `prepare_env_for_run(context)`: merge for trusted
-  workers, `bullpen-only` for untrusted workers and chat. Untrusted workers use
-  the `read` Bullpen profile; chat uses `interactive`.
-- `BULLPEN_HERMES_MCP_MODE` is tightening-only: it may change a trusted
-  `merge` to `bullpen-only`, but it cannot relax untrusted/chat, where the
-  security cap always wins. Relaxation requires the separately named
-  `BULLPEN_HERMES_ALLOW_UNSAFE_MCP_MERGE=1` plus `mode=merge`; it logs a warning
-  and is never enabled by default.
-- Unknown mode values fail closed: `bullpen-only` for untrusted/chat, `merge`
-  for trusted. Invalid overrides are logged and ignored.
-
-```python
-def merge_hermes_mcp_config(config, bullpen_server, *, bp_dir, mode="merge"):
-    config = dict(config)
-    if mode == "bullpen-only":
-        config["mcp_servers"] = {"bullpen": bullpen_server}
-        return config, []
-
-    servers = config.get("mcp_servers")
-    if not isinstance(servers, dict):
-        config["mcp_servers"] = {"bullpen": bullpen_server}
-        return config, ["mcp_servers was not a mapping"]
-
-    merged, warnings = {}, []
-    for name, entry in servers.items():
-        if name == "bullpen":
-            if entry != bullpen_server:
-                warnings.append("replaced existing mcp_servers.bullpen for this run")
-            continue
-        if _is_same_bullpen(entry, bp_dir) and not _is_disabled(entry):
-            warnings.append(f"suppressed duplicate Bullpen MCP server {name!r}")
-            continue
-        merged[name] = entry
-
-    merged["bullpen"] = bullpen_server
-    config["mcp_servers"] = merged
-    return config, warnings
-```
-
-`_is_same_bullpen()` should stay conservative: match a stdio command/args list
-that references the Bullpen MCP entrypoint **and** carries a `--bp-dir` that
-resolves to this workspace's `bp_dir`. Accept both `--bp-dir PATH` and
-`--bp-dir=PATH`, and compare with `realpath`/`normcase` so symlinked or
-differently-cased paths match. A user server named `bullpen-prod` that points
-somewhere else, or a Bullpen server for another workspace, is preserved. Both
-helpers must tolerate non-mapping entries and never raise.
-
-Record merge warnings in the run diagnostics (and optionally a one-time setup
-hint); do not print them into the assistant transcript. Call it with the
-generated entry:
-
-```python
-entry = hermes_mcp_config(bp_dir)["mcp_servers"]["bullpen"]
-config, warnings = merge_hermes_mcp_config(config, entry, bp_dir=bp_dir)
-```
-
-The discovery backend must not start user MCP servers. `hermes_models.py` builds
-an ephemeral discovery home that preserves model/provider/auth settings and the
-picker caches but forces `mcp_servers: {}`. It runs `hermes serve` against that
-home, never the user's live home, so opening the picker cannot execute an MCP
-command, launch OAuth, or contact an unrelated service. Verify with fixtures
-that `/api/model/options` is identical with and without the user's MCP servers
-configured.
-
-### Trust model and approvals
-
-Bullpen does not run agents in a user-approval-required mode. Claude always
-passes `--dangerously-skip-permissions`; Codex always sets
-`approval_policy="never"`; OpenCode's base permission policy allows actions and
-its skip flag only covers `ask` exceptions; Antigravity uses sandboxing rather
-than approval prompts. A non-interactive subprocess has nobody to answer a
-prompt. Hermes should follow that model:
-
-- Always pass `--yolo` for one-shot worker and chat runs, regardless of trust
-  mode. This bypasses dangerous-command approval prompts, matching the existing
-  providers.
-- If an installed Hermes version lacks `--yolo`, write `approvals.mode: off`
-  into the temp config. If neither works, fail setup with guidance rather than
-  running in approval-required mode.
-- Enforce trust through toolsets and MCP, not approvals:
-  - **Trusted workers:** merge MCP, keep the user's `toolsets` plus `bullpen`,
-    and use the `all` Bullpen profile (worker-specific profiles can be threaded
-    later).
-  - **Untrusted workers:** `--toolsets safe,<mcp-toolset>`, `bullpen-only` MCP,
-    and the Bullpen `read` profile. No filesystem/shell execution and no ticket
-    mutation. This is genuinely read-only.
-  - **Agent Chat:** same toolsets and `bullpen-only` MCP, with the Bullpen
-    `interactive` profile so ticket/value operations still work. There is no
-    filesystem/shell execution, but chat is not strictly read-only. Say "no
-    filesystem/shell execution," not "read-only," for chat.
-- **Toolset names are dynamic.** `<mcp-toolset>` is created only when an
-  `mcp_servers` entry exists, and both the bare server name (`bullpen`) and the
-  prefixed form (`mcp-bullpen`) resolve. With no such entry, Hermes rejects the
-  name: `--toolsets safe,bullpen` exits 1 with `invalid_params`. Therefore the
-  restricted argv must be built only after the MCP entry is written, and startup
-  must verify the toolset resolves before launching (fail closed if not).
-- `prepare_env_for_run(context)` selects merge/bullpen-only and the
-  `read`/`interactive`/worker profile from the run context. The base method
-  delegates to `prepare_env`, so existing adapters need no change. This makes
-  `bullpen-only` the config boundary for untrusted/chat; `--toolsets` is defense
-  in depth, not the only boundary.
-- `--yolo` removes prompts only; it does not add tools or capabilities. A
-  restricted toolset still bounds what the agent can do.
-- Untrusted workers are read-only in both filesystem and Bullpen terms. Code
-  editing workers should run trusted or use a custom restricted toolset that
-  includes `file`/`terminal` deliberately.
-- Use `--ignore-rules` by default so Hermes does not re-inject `AGENTS.md`,
-  `SOUL.md`, `.cursorrules`, memory, or preloaded skills on top of Bullpen's
-  own prompt. Bullpen's prompt should remain the authority.
-- Keep `--max-turns` explicit (configured, not Hermes' default 500) so a runaway
-  agent is bounded by both turns and Bullpen's timeout.
-- MCP mode is selected per run from the run context: merge for trusted
-  workers, `bullpen-only` for untrusted workers and chat.
-  `BULLPEN_HERMES_MCP_MODE` is tightening-only and cannot relax untrusted/chat
-  without the separately named unsafe opt-in.
-
-### Streaming and focus view
-
-`format_stream_line()` maps events as follows:
-
-| Hermes event | Focus view |
-|--------------|------------|
-| `system` | Skip (optionally emit `[hermes] model=...` once) |
-| `text` | Assistant text delta; aggregate into lines |
-| `tool_use` | `$ command`, `[Read] path`, `[Edit] path`, `[Grep] pattern`, etc. |
-| `tool_result` | Tool output, truncated at 2000 chars, prefixed `[tool error]` when `is_error` |
-| `result` | Skip; consumed by `parse_output()` |
-| Non-JSON | Pass through |
-
-Important difference from Claude: Hermes emits `text` as incremental deltas, not
-complete assistant messages. Returning every delta as a line would fragment the
-focus view. The adapter must buffer deltas into line-sized chunks. Because
-adapters are process-wide singletons (`server/agents/__init__.py` keeps one
-instance per provider) and workers run concurrently, delta state cannot live on
-the adapter instance. Extend the per-run formatter contract with an explicit
-finish hook:
-
-```python
-class AgentLineFormatter:
-    def feed(self, line: str) -> list[str]: ...
-    def close(self) -> list[str]: ...
-```
-
-`make_line_formatter()` returns one formatter per run. `feed()` returns zero or
-more display chunks for that line; `close()` returns the remaining chunks (empty
-when none). `workers.py` and `events.py` append every returned chunk to
-`combined_lines` and emit it through the worker/chat output path in order. They
-call `close()` in `finally` after stdout drains and before `finalize_env()`, and
-append/emit its chunks the same way. This explicitly preserves a trailing
-fragment when no `result` arrives.
-
-`close()` must be idempotent and never raise; a formatter exception is logged
-and already-returned chunks are preserved. The Hermes formatter:
-
-- buffers `text` deltas to line or 2 KB boundaries,
-- flushes pending text **before** `tool_use`, `tool_result`, and unknown
-  pass-through events, so prose never reorders around tool activity,
-- flushes on `result`, abnormal EOF, cancellation, and timeout,
-- returns the remaining fragment from `close()` when no `result` arrives.
-
-Default adapters keep current behavior: their formatter returns
-`[format_stream_line(line)]` (or `[]`) and `close()` returns `[]`.
-
-### Result parsing and errors
-
-`parse_output()` should:
-
-- Treat the last `result` event as authoritative.
-- Fail when `result.exit_code != 0` or `result.error` is set.
-- Use `result.text` as the final output, falling back to accumulated `text`
-  events.
-- Treat `replay_gap: true` as a warning, not a failure; `result.text` is whole.
-- Return usage from `result.tokens`.
-- Return a structured `failure_class` and `completion_reason`:
-  - `0` -> success,
-  - `75` -> `retryable`,
-  - `130` -> `cancelled`,
-  - `1`, `78`, and other non-zero codes -> `non_retryable`.
-- Ignore stderr diagnostics except as a fallback error message. Do not surface
-  the `session_id:` line as agent output.
-
-**Worker consumption.** `completion_reason` alone is not enough; the worker must
-consume `failure_class`:
-
-- `cancelled` uses the existing cancellation path and is never retried.
-- `non_retryable` calls `_on_agent_error(..., non_retryable=True,
-  max_retries_override=0)`.
-- `retryable` calls `_on_agent_error(..., non_retryable=False)`.
-- Missing/unknown classes fall back to `is_non_retryable_provider_error()` text
-  matching.
-- Agent Chat surfaces `cancelled`/`non_retryable` distinctly and does not retry.
-
-Add tests for `75` retrying, `1` not retrying, `130` cancelling, and the same
-behavior in Agent Chat.
-
-### Usage
-
-Add `extract_hermes_usage_event()` in `server/usage.py` and dispatch it from
-`extract_stream_usage_event()` for `provider == "hermes"`:
-
-```python
-def extract_hermes_usage_event(event_obj):
-    if not isinstance(event_obj, dict) or event_obj.get("type") != "result":
-        return {}
-    tokens = event_obj.get("tokens")
-    if not isinstance(tokens, dict):
-        return {}
-    return normalize_usage({
-        "input_tokens": tokens.get("input"),
-        "output_tokens": tokens.get("output"),
-        "cached_input_tokens": tokens.get("cache_read"),
-        "total_tokens": tokens.get("total"),
-    })
-```
-
-`normalize_usage()` sums aliases, so pass canonical field names only. Hermes
-reports `cache_write` separately; Bullpen's canonical field set has no cache
-write bucket. Decide whether to fold it into `cached_input_tokens` or drop it
-(open issue).
-
-`result.tokens` covers the main agent loop. Auxiliary calls (title generation,
-context compression, vision) are excluded. `chat --oneshot` may accept
-`--usage-file`, which reports `total_including_auxiliary`; if that works on the
-one-shot path, capture it after the run to bill accurately. This needs a spike.
-
-## Design
-
-### Adapter contract
-
-No breaking changes to `AgentAdapter` are required for the MVP beyond the
-per-run formatter hook described above. The adapter will implement:
-
-| Method | Behavior |
-|--------|----------|
-| `name` | `"hermes"` |
-| `available()` | `BULLPEN_HERMES_PATH`, `PATH`, then common install locations |
-| `unavailable_message()` | Install/auth guidance and `BULLPEN_HERMES_PATH` hint |
-| `build_argv()` | Build the `hermes chat` argv |
-| `prompt_via_stdin()` | `True` (`--query-file -`) |
-| `prepare_env_for_run()` | `AgentRunContext` -> isolated `HERMES_HOME`, TMPDIR, MCP config, auth copy |
-| `finalize_env()` | Mirror refreshed credentials back; cleanup |
-| `make_line_formatter()` | Per-run delta-buffering formatter |
-| `parse_output()` | Parse JSONL and the terminal `result` |
+- store Hermes secrets in tickets or workspace configuration,
+- print `.env`, auth, or credential contents,
+- claim that Claude Code or Codex authentication automatically authenticates
+  the same provider in Hermes,
+- run an interactive browser or OAuth flow from a worker.
+
+The Manager setup panel reports:
+
+- whether the Hermes executable is available,
+- the detected Hermes version,
+- the resolved Hermes home,
+- setup guidance when no provider/model configuration is visible.
+
+It reports authentication as `configured` or `unknown`, not as a guarantee that
+a credential is currently valid. A real one-shot smoke test is the authoritative
+auth check.
+
+## Adapter design
+
+Add `server/agents/hermes_adapter.py` implementing the existing `AgentAdapter`
+contract plus the two small per-run extensions described below.
 
 ### Binary discovery
 
-```python
-def _find_hermes():
-    configured = os.environ.get("BULLPEN_HERMES_PATH")
-    if configured and _is_executable(os.path.expanduser(configured)):
-        return os.path.expanduser(configured)
-    found = shutil.which("hermes")
-    if found:
-        return found
-    for path in _HERMES_SEARCH_PATHS:
-        if _is_executable(path):
-            return path
-    return None
-```
+Resolution order:
 
-Search paths:
+1. executable `BULLPEN_HERMES_PATH`,
+2. `hermes` on `PATH`,
+3. common install locations.
 
-- POSIX: `~/.local/bin/hermes`, `/usr/local/bin/hermes`,
-  `/opt/homebrew/bin/hermes`.
-- Windows: `%LOCALAPPDATA%\hermes\bin\hermes.cmd` and common npm/uv shims.
+Common POSIX locations are `~/.local/bin/hermes`, `/usr/local/bin/hermes`, and
+`/opt/homebrew/bin/hermes`. Windows support checks the Hermes installer location
+under `%LOCALAPPDATA%` and executable shims on `PATH`.
+
+An invalid configured path produces an actionable unavailable message that
+names `BULLPEN_HERMES_PATH` without falling back silently to a different binary.
 
 ### argv
 
-```python
-def build_argv(self, prompt, model, workspace, bp_dir=None):
-    argv = [
-        _find_hermes() or "hermes",
-        "chat",
-        "--oneshot",
-        "--query-file", "-",
-        "--format", "stream-json",
-        "--source", "tool",
-        "--ignore-rules",
-        "--yolo",
-        "--max-turns", str(self.max_turns),
-    ]
-    provider, model_id = _split_provider_model(model)
-    if provider:
-        argv.extend(["--provider", provider])
-    if model_id:
-        argv.extend(["--model", model_id])
-    return argv
+The base argv is:
+
+```text
+hermes chat
+  --oneshot
+  --query-file -
+  --format stream-json
+  --source tool
+  --ignore-rules
+  --yolo
+  --max-turns <configured-limit>
+  [--provider <provider>]
+  [--model <model>]
 ```
 
-`prepare_env_for_run()` ensures the Bullpen MCP toolset is present in a trusted
-worker's `toolsets` config (appended, or `hermes-cli,<mcp-toolset>` when unset).
-`harden_agent_argv()` adds `--toolsets safe,<mcp-toolset>` for untrusted workers
-and chat, after the MCP entry exists. Approvals are
-always bypassed, so there is no approval-dependent path.
+The default maximum is 100 turns and may be configured with
+`BULLPEN_HERMES_MAX_TURNS`. Values are clamped to the range 1 through 500.
+Bullpen's existing wall-clock timeout remains authoritative.
 
-```python
-if provider == "hermes" and (chat or normalized == TRUST_MODE_UNTRUSTED):
-    hardened.extend(["--toolsets", f"safe,{mcp_toolset_name}"])
-```
+If the tested minimum Hermes version does not support `--yolo`, the adapter is
+unavailable. The first cut does not maintain a second approval-bypass mechanism
+for older Hermes versions.
 
-If an installed Hermes build does not accept `--yolo` (probe `hermes chat
---help` once per process and cache the result), the adapter writes
-`approvals.mode: off` into the temp config instead. If neither is available,
-startup fails with setup guidance rather than launching an approval-required
-process.
+### Trust modes
 
-`--source tool` keeps one-shot runs out of the user's Hermes session lists.
-`--ignore-rules` prevents duplicate rule/skill/memory injection.
+Approval prompts are disabled for every run because Bullpen launches Hermes
+non-interactively. Trust is enforced through tool availability:
 
-### Isolated run environment
+| Run type | Hermes toolsets | Bullpen MCP profile |
+|---|---|---|
+| Trusted worker | `hermes-cli,bullpen` | `all` |
+| Untrusted worker | `safe,bullpen` | `read` |
+| Agent Chat | `safe,bullpen` | `interactive` |
 
-**Interface fit with the existing adapters.**
+The temporary config contains only the generated `mcp_servers.bullpen` entry.
+Untrusted and chat runs do not load plugins or third-party MCP servers. The
+restricted toolset name is deterministic because Bullpen always creates an MCP
+server named `bullpen` before spawning the process.
 
-`AgentAdapter` already supports everything issue 1 needs:
-`prepare_env()` may return `(env, cleanup_path)`, and `finalize_env(env,
-cleanup_path)` runs before the caller deletes that path. Add a run-context entry
-point that is safe for existing overrides:
+An integration fixture and a real-CLI smoke test must prove that:
+
+- `hermes-cli,bullpen` exposes the normal built-in tools and Bullpen MCP,
+- `safe,bullpen` resolves,
+- untrusted workers have no filesystem or terminal tools,
+- the `read` profile cannot mutate tickets or values,
+- Agent Chat can use its interactive Bullpen tools but has no filesystem or
+  terminal tools.
+
+If the toolset does not resolve, Hermes exits before performing work and the run
+fails closed with setup guidance.
+
+### Per-run context
+
+Hermes needs trust and chat information while preparing its config. Add a
+backward-compatible entry point:
 
 ```python
 @dataclass(frozen=True)
@@ -823,1369 +311,432 @@ class AgentAdapter:
         )
 ```
 
-`prepare_env_for_run` is the shared call-site entry point. Its default delegates
-to the existing `prepare_env`, so Claude/Codex/OpenCode/Antigravity and
-third-party adapters need no signature change. Hermes overrides
-`prepare_env_for_run` to consume the context. Workers, chat, and model validation
-build a context; `model_catalog_validator` uses
-`trust_mode=UNTRUSTED, chat=False`.
+Existing adapters inherit the default. Hermes overrides it to select the MCP
+tool profile and create its isolated home.
 
-| Provider | Isolation | Auth/config | MCP injection | Finalize |
-|----------|-----------|-------------|---------------|----------|
-| Claude | Temp config dir; OAuth refresh lock | Copies `.credentials.json` into `CLAUDE_CONFIG_DIR` | Temp JSON via `--mcp-config` | Syncs refreshed credentials back |
-| Codex | None | Uses real `~/.codex` | `-c` overrides on argv | None |
-| OpenCode | Temp `TMPDIR`; temp JSON config | Uses real auth file and env keys | `OPENCODE_CONFIG` JSON | None |
-| Antigravity | Temp plugin dir; managed `.gemini` | Seeds minimal Gemini auth files | Generated plugin JSON | Uninstalls plugin |
-| Hermes (proposed) | Temp `HERMES_HOME` | Copies config/env/auth/credentials; `mcp-tokens` only for trusted merge; keeps `HOME` real | Trusted: preserve + overlay `bullpen`; untrusted/chat: `bullpen-only` | Syncs auth and changed MCP tokens via compare-and-swap |
+Workers and Agent Chat may continue building argv before entering the subprocess
+runner. The runner must call `prepare_env_for_run(context)` before `Popen`.
+There is no requirement to create the config before constructing argv: the
+server name is fixed, and the config is present before Hermes starts.
 
-What is new relative to the existing providers:
+### Isolated run home
 
-- **Profile-aware source home.** No current adapter has profiles. Resolve the
-  profile home first, copy from it, and do not pass `-p` with the temp home.
-- **Cross-agent credentials.** Hermes can borrow credentials from
-  `~/.codex/auth.json`, `~/.claude/.credentials.json`, and plugin credential
-  files. Leaving `HOME` unchanged preserves that discovery; overriding it would
-  silently break those providers. It also keeps user MCP client certificates and
-  key paths outside `HERMES_HOME` resolvable.
-- **YAML config merge.** Claude/Codex/OpenCode all have a separate MCP flag or
-  config surface. Hermes only reads `mcp_servers` from `config.yaml`, so Bullpen
-  must parse the copied config, preserve the user's servers for trusted runs,
-  overlay its own, and rewrite the temp copy. PyYAML is genuinely required.
-- **Plugin resources.** Trusted runs symlink `plugins/` so plugin-based providers
-  still work. Untrusted workers and chat do **not** link or copy the plugin tree,
-  because Hermes plugins are executable Python that can register tools during
-  initialization. If a required provider is plugin-only, the restricted run
-  fails closed with setup guidance; loading plugins there requires an explicit
-  unsafe opt-in after validation.
-- **Per-run state.** Antigravity passes its plugin name through `env[...]`.
-  Hermes instead uses a runner-owned in-memory map keyed by `run_tmp` for the
-  source home and cleanup metadata, so the child cannot observe the source path.
-  Do not store it on the singleton adapter or in the child env.
-- **Cleanup on failure.** Antigravity removes its temp tree and uninstalls on
-  an exception; Claude releases its refresh lock. Hermes should do both.
-- **MCP cleanup.** Hermes's MCP config lives inside `run_tmp`, so it is removed
-  with the temp home; no separate `--mcp-config` argv-scan cleanup is needed
-  (Claude uses a separate temp JSON file and relies on that scan).
-- **Validation probes.** `model_catalog_validator` builds an `AgentRunContext`
-  with `trust_mode=UNTRUSTED` for real model probes. Keep the copy to config/env/auth/tokens and
-  symlink plugins so several probes do not each copy a tree.
+Each run receives a private temporary directory containing a temporary
+`HERMES_HOME`. The adapter leaves the process `HOME` unchanged so Hermes can use
+its documented cross-agent credential lookup behavior.
 
-**Threat model.** The temporary `HERMES_HOME`, plugin symlinks, and file modes
-are configuration hygiene and session isolation, not a security boundary.
-Trusted runs execute as the user with the real `HOME`; they can read or modify
-user files, including anything reachable through a plugin symlink. `0700`/`0600`
-protects the temp copy from other OS users, not from the agent. Untrusted and
-chat runs are bounded by `--toolsets safe,<mcp-toolset>`, `bullpen-only` MCP, and no
-plugin tree, not by OS containment. For stronger isolation, use Hermes's
-`terminal` backend (`docker`/`ssh`) or run Bullpen in a container/sandbox; do
-not treat the temp home as a boundary. The default plugin symlink for trusted
-runs is a startup-cost tradeoff; copy the plugin tree or use a read-only bind if
-mutation resistance is required.
+The adapter resolves the source home in this order:
+
+1. `BULLPEN_HERMES_HOME`,
+2. `HERMES_HOME`,
+3. `~/.hermes`.
+
+It copies only:
+
+- `config.yaml`, after parsing and replacing `mcp_servers`,
+- `.env`,
+- `auth.json`,
+- `credentials.json`.
+
+It does not copy sessions, logs, checkpoints, `mcp-tokens`, plugins, skills,
+memory, or rule files.
+
+Hermes installations may keep a large runtime under `installs/` and dependency
+cache directories such as `cache/uv`. The temporary home may symlink only the
+immutable or dependency-only directories verified by the compatibility gate.
+It must not link the entire mutable Hermes cache, including MCP schemas, model
+state, or session data. The links are a performance optimization, not a security
+boundary. If the installed Hermes version cannot run with this layout, the
+compatibility spike must select one stable alternative before the adapter is
+implemented; Bullpen must not copy hundreds of megabytes per run.
+
+Directory mode is `0700`; copied secret files are `0600`. The temporary home is
+deleted after the run.
+
+### YAML configuration
+
+Hermes reads MCP configuration from `config.yaml`, so Bullpen parses the copied
+file with `yaml.safe_load`. It preserves provider/model settings and unknown
+top-level keys, then replaces the entire `mcp_servers` value with the generated
+Bullpen entry. A missing or empty source file starts from an empty mapping so an
+environment-authenticated run with explicit provider/model values can work. A
+non-empty malformed file or non-mapping root fails with an actionable
+configuration error rather than silently discarding provider setup.
+
+Bullpen writes only the temporary copy. Comments and formatting do not need to
+be preserved because the source file is never rewritten.
+
+Add `hermes_mcp_config()` to `server/agents/mcp_config.py`. It reuses
+`bullpen_mcp_server_spec()` and emits:
+
+```yaml
+mcp_servers:
+  bullpen:
+    command: <python executable>
+    args: [<mcp entrypoint>, --bp-dir, <path>, --host, <host>, --port, <port>]
+    cwd: <Bullpen root>
+    env:
+      PYTHONPATH: <Bullpen root>
+    enabled: true
+    trust: full
+    tools:
+      include: [<names selected by the Bullpen profile>]
+```
+
+### Credential refresh
+
+Hermes may refresh `auth.json` or `credentials.json` during a run. Bullpen uses
+a conservative whole-file compare-and-swap policy:
+
+1. Record the source file hash when it is copied.
+2. At finalize, do nothing when the temporary file is unchanged.
+3. If the temporary file changed and the source hash is unchanged, atomically
+   replace the source file under a per-home lock.
+4. If the source changed or was deleted concurrently, keep the source and log
+   that the run's refresh was discarded.
+5. Never merge opaque credential structures.
+6. Never sync `config.yaml`, `.env`, caches, or token directories.
+
+Finalization is best-effort and must not change a successful agent result into a
+failure. It never logs credential contents.
+
+### Gateway lifecycle compatibility gate
+
+Hermes 0.23.1 may route one-shot chat through a gateway process associated with
+the active Hermes home. Before implementation, a compatibility test must record:
+
+- whether a one-shot run leaves a gateway alive,
+- whether that gateway retains the temporary home or MCP registration,
+- whether two concurrent temporary homes create independent gateways,
+- whether an idle gateway exits without Bullpen intervention,
+- whether deleting the temporary home after the one-shot child exits is safe.
+
+The accepted first-cut behavior is the simplest verified behavior that leaves
+no unbounded per-run processes. Bullpen will not implement a general gateway
+supervisor. If Hermes cannot satisfy that condition with one-shot mode and its
+documented idle-exit behavior, Hermes support is blocked pending an upstream
+CLI lifecycle option or a separately approved persistent-home design.
+
+## Streaming
+
+Hermes emits assistant text as small deltas rather than complete display lines.
+Adapter instances are process-wide singletons, so buffering cannot live on the
+adapter object.
+
+Add a backward-compatible per-run formatter:
 
 ```python
-def prepare_env_for_run(self, context):
-    workspace = context.workspace
-    bp_dir = context.bp_dir
-    run_tmp = _make_isolated_tmpdir("bullpen-hermes-")
-    hermes_home = os.path.join(run_tmp, "hermes-home")
-    os.makedirs(hermes_home, mode=0o700)
+class AgentLineFormatter:
+    def feed(self, line: str) -> list[str]: ...
+    def close(self) -> list[str]: ...
 
-    source_home = self._resolve_source_home()  # profile-aware
-    env = os.environ.copy()
-    self._remove_source_pythonpath(env)
-    self._set_workspace_pwd(env, workspace)
-    env["TMPDIR"] = run_tmp
-    env["TMP"] = run_tmp
-    env["TEMP"] = run_tmp
-    env["HERMES_HOME"] = hermes_home
-    # HOME is intentionally left unchanged so Hermes can still discover
-    # cross-agent credentials (for example ~/.codex/auth.json).
-
-    mcp_mode = "bullpen-only" if (
-        context.chat or context.trust_mode == TRUST_MODE_UNTRUSTED
-    ) else "merge"
-    tool_profile = "interactive" if context.chat else (
-        "read" if context.trust_mode == TRUST_MODE_UNTRUSTED else "all"
-    )
-    self._remember_source_home(run_tmp, source_home)  # runner-owned map
-
-    try:
-        self._copy_user_state(source_home, hermes_home, context=context)
-        if bp_dir:
-            self._write_mcp_config(
-                hermes_home, bp_dir,
-                mode=mcp_mode, tool_profile=tool_profile,
-            )
-    except Exception:
-        self._forget_source_home(run_tmp)
-        shutil.rmtree(run_tmp, ignore_errors=True)
-        raise
-
-    return env, run_tmp
+class AgentAdapter:
+    def make_line_formatter(self): ...
 ```
 
-Hermes overrides `prepare_env_for_run(context)`; the base implementation still
-delegates to `prepare_env`, so existing adapters are untouched. Workers and chat
-build a context with their trust mode; `model_catalog_validator` uses
-`trust_mode=UNTRUSTED, chat=False` so probes use `bullpen-only`/`read` and do not
-start user MCP servers. The source-home path lives in a runner-owned in-memory
-map keyed by `run_tmp`, not in the child environment.
-
-`_copy_user_state()` copies only the files needed to authenticate and resolve a
-model: `config.yaml`, `.env`, `auth.json`, `credentials.json` when present, and
-(for trusted merges) the `mcp-tokens/` directory when present. For trusted workers it preserves the
-user's `mcp_servers`, overlays the generated `bullpen` server, and suppresses
-same-workspace Bullpen aliases (see [MCP merge semantics](#mcp-integration)).
-For untrusted workers and chat it uses `bullpen-only`, so third-party MCP
-servers are not configured for that run. It also ensures the Bullpen MCP toolset
-name is present in the trusted worker's `toolsets` list (appended, or
-`hermes-cli,<mcp-toolset>` when unset); untrusted/chat use the
-`--toolsets safe,<mcp-toolset>` argv restriction. It does not copy sessions,
-logs, caches, checkpoints, or the source checkout. Files containing secrets are
-mode `0600`.
-
-**Runtime sharing (required for cost).** A fresh `HERMES_HOME` is not cheap: on
-0.23.1 it materializes ~640 MB (`installs/` ~379 MB plus `cache/uv` ~259 MB) and
-runs a dependency install on first start (~8s; subsequent starts ~2s). Per-run
-homes must therefore share the runtime rather than duplicate it:
-
-- Symlink `installs/` and `cache/` from the source home into the temp home. This
-  is verified to start in ~2s and still serve `/api/model/options`.
-- Do not copy `installs/` or `cache/` per run, and do not create a fresh home
-  without the links.
-- If the links are unavailable, fall back to the source home for discovery
-  rather than paying a 640 MB copy per picker open.
-- Treat the link target as trusted local state; it is a startup-cost
-  optimization, not an isolation boundary.
-
-Trusted runs symlink the provider plugin tree into the temp home; this is not a
-read-only boundary (see the threat model above). Untrusted workers and chat do
-not link or copy `plugins/`, so plugin initialization cannot execute. If a
-required provider is plugin-only, the restricted run fails closed with setup
-guidance rather than loading executable code. `skills/`, `SOUL.md`, and
-`MEMORY.md` are not linked because `--ignore-rules` disables their injection.
-
-`finalize_env()` syncs credentials with compare-and-swap, not a whole-file copy.
-At copy time it records each source file's content hash, mtime, and size in a
-runner-owned snapshot. At finalize, under a per-home lock, it compares both
-source and temp against that snapshot:
-
-| Source at snapshot | Source now | Temp now | Action |
-|--------------------|------------|----------|--------|
-| present | unchanged | unchanged | no-op |
-| present | unchanged | changed | atomically replace source |
-| present | unchanged | missing | keep source, log |
-| present | changed | unchanged/missing | source wins |
-| present | changed | changed | structured + schema/version match -> per-provider merge, newer `expires_at`/`updated_at`; else source wins |
-| present | deleted | any | respect deletion, no write |
-| absent | absent | created | write temp atomically |
-| absent | present | created | treat as both-changed merge or source wins |
-| absent | present | missing | keep source |
-
-Schema/version validation happens before any provider-key merge. If a store is
-opaque, unparsable, or has an incompatible version, keep the source and log the
-discarded temp update. Apply the same table per file to `mcp-tokens/`; never
-delete a source token. Never sync `config.yaml` or `.env`. If a format cannot be
-merged safely, do not sync it in v1. Keep the source-home path in the
-runner-owned map keyed by `run_tmp`, not the child environment. Best-effort and
-never raise: `workers.py` catches finalize errors, but
-`model_catalog_validator.py` does not.
-
-If `BULLPEN_HERMES_PROFILE` is set, `_resolve_source_home()` returns that
-profile's home and the temp `HERMES_HOME` is treated as that profile. Do not
-also pass `-p <profile>` to the child, or Hermes will look for a profile
-directory inside the temp home.
-
-`server/agents/mcp_config.py` gains:
-
-```python
-def hermes_mcp_config(bp_dir, *, tool_profile="all"):
-    spec = bullpen_mcp_server_spec(bp_dir, tool_profile=tool_profile)
-    return {
-        "mcp_servers": {
-            "bullpen": {
-                "command": spec.command,
-                "args": spec.args,
-                "cwd": spec.cwd,
-                "env": spec.env,
-                "enabled": True,
-                "trust": "full",
-            },
-        },
-    }
-```
-
-The config is written as JSON into `HERMES_HOME/config.yaml`. JSON is valid
-YAML, so a fresh isolated home needs no YAML dependency. If the user's existing
-`config.yaml` is copied in, Bullpen parses it with PyYAML, preserves the user's
-`mcp_servers`, overlays the generated `bullpen` entry (which wins on collision),
-and suppresses same-workspace Bullpen aliases. Never overwrite the user's real
-config; only the temp copy is modified. Add `merge_hermes_mcp_config()` next to
-`hermes_mcp_config()` and unit-test the collision cases.
-
-### Model catalog service
-
-Add `server/hermes_models.py`, modeled on `server/opencode_models.py` but with
-Hermes' multi-source fallback chain. The backend lifecycle lives in
-`server/hermes_backend.py` (manager) and
-`server/hermes_backend_supervisor.py` (parent-death watchdog and max-lifetime
-enforcer), so discovery can start and stop `hermes serve` without leaving a
-stray process.
-
-Responsibilities:
-
-1. Resolve the Hermes home:
-   `BULLPEN_HERMES_HOME`, else `HERMES_HOME`, else `~/.hermes`.
-2. Read `provider_models_cache.json` and `cache/model_catalog.json`.
-3. Read `config.yaml` for `model`, `providers`, `custom_providers`,
-   `model_aliases`, and `model_catalog` settings.
-4. Determine authenticated providers from `auth.json`, `.env`, and configured
-   `providers:` entries.
-5. Build the ephemeral discovery home with `mcp_servers: {}`, then reuse or
-   auto-start the discovery backend through `server/hermes_backend.py` and
-   query `GET /api/model/options`.
-6. Fetch the curated manifest (configured URL, per-provider overrides, or the
-   public default) with a TTL and stale fallback.
-7. Probe configured providers' `/models` endpoints only when
-   `discover_models` is not `false`.
-8. Merge, dedupe, filter, sort, and return a normalized payload.
-
-Suggested public function:
-
-```python
-def fetch_hermes_models(
-    workspace,
-    *,
-    hermes_home=None,
-    refresh=False,
-    dashboard_url=None,
-    timeout=3.0,
-):
-    """Return a normalized provider/model catalog for the Hermes picker."""
-```
-
-Response shape:
-
-```json
-{
-  "status": "ok",
-  "source": "cache",
-  "stale": false,
-  "providers": [
-    {
-      "id": "openrouter",
-      "label": "OpenRouter",
-      "authenticated": true,
-      "models": [
-        {"id": "z-ai/glm-5.3", "description": "default", "default": true},
-        {"id": "anthropic/claude-opus-5.5", "description": "recommended"}
-      ]
-    }
-  ],
-  "default": {"provider": "openrouter", "model": "z-ai/glm-5.3"},
-  "guidance": null,
-  "error": null
-}
-```
-
-`status` is `ok`, `partial` (some providers failed), `unauthenticated` (providers
-exist but none are authenticated), or `unavailable` (no sources). The picker
-must render `partial` with a warning rather than hiding the usable providers.
-For `unauthenticated`, render disabled provider rows, keep free text enabled,
-and show `guidance`.
-
-**Discovery backend client and lifecycle.**
-
-Use two modes, in this order:
-
-1. **Reuse an existing backend.** Probe `BULLPEN_HERMES_DASHBOARD_URL` (else
-   `http://127.0.0.1:9119`) with `GET /api/status` (public). A full dashboard
-   serves the SPA, so scrape `window.__HERMES_SESSION_TOKEN__` from `GET /` and
-   use it. A headless `hermes serve` also answers `/` with 200 and an inline
-   token, but Bullpen does not adopt it: the token belongs to a process it does
-   not own, so it cannot reason about lifetime or shutdown. Leave unowned
-   headless backends alone.
-2. **Auto-start a private backend.** If no reusable backend is found and
-   auto-start is enabled, start a headless `hermes serve` with a pinned token,
-   fetch the catalog, and stop it.
-
-**URL constraints.** `BULLPEN_HERMES_DASHBOARD_URL` must be absent or a loopback
-origin (`http://127.0.0.1:PORT`, `http://[::1]:PORT`, or
-`http://localhost:PORT`) with no userinfo, no path other than `/`, and no query
-or fragment. All status/root/API calls use the same pinned origin. Redirects are
-disabled; any 3xx aborts reuse. Never forward a scraped token to another origin.
-Remote reuse is off by default; enabling it requires
-`BULLPEN_HERMES_ALLOW_REMOTE_DASHBOARD=1`, HTTPS, and an explicit host allowlist,
-and tokens are still never forwarded cross-origin.
-
-Build an ephemeral **discovery home** for `hermes serve`: copy `config.yaml`
-(with `mcp_servers: {}`), `.env`, `auth.json`, `credentials.json`,
-`provider_models_cache.json`, and the `cache/` catalog files; symlink `installs/`
-and `cache/` from the source home (see [Runtime sharing](#isolated-run-environment))
-so the start is ~2s instead of a 640 MB materialization. Do not link `plugins/`
-by default; if a provider plugin is required, copy only that validated plugin.
-Set `HERMES_HOME` to that home. Never point discovery at the live home, and never
-pass `-p` with the temp home. This keeps user MCP servers, plugin initialization,
-OAuth flows, and arbitrary MCP commands out of the picker path.
-
-**One backend per machine.** Hermes refuses a second `serve` on the same host
-even from a different `HERMES_HOME` ("already running on this host"), so Bullpen
-cannot assume per-home isolation yields per-home backends. Two consequences:
-
-- Prefer reusing a reachable, owned backend; do not spawn a parallel instance for
-  a second workspace.
-- If Bullpen needs its own instance while another exists, pass `--isolated`
-  (verified to allow two concurrent healthy backends) and treat the instance as a
-  separate owner.
-- A refused start is a normal fallback trigger: use cache/manifest for that
-  request and retry later. Do not treat it as a fatal provider error.
-
-When `BULLPEN_HERMES_PROFILE` is set, resolve that profile's home first and copy
-from it. Do not combine `-p <profile>` with a temp `HERMES_HOME`.
-
-**Why `hermes serve`, not `hermes dashboard`.** `serve` is the same API surface
-without the browser UI. It skips the Vite/pnpm build entirely, supports
-`--port 0`, and announces readiness on stdout. `dashboard --no-open` still
-builds and mounts the SPA and requires token scraping, so it is the wrong tool
-for a short-lived discovery process.
-
-**Validation gate.** Headless `serve` serving `/api/model/options` is verified on
-0.23.1. Keep a startup probe so a build that omits it is detected: in that case
-fall back to cache/manifest rather than switching to `dashboard`, which mounts
-the SPA and requires scraping a token from a process Bullpen does not own.
-
-**Alternatives considered.**
-
-| Option | Verdict |
-|--------|---------|
-| Start `hermes dashboard` and leave it running | Rejected: hidden long-lived process, UI build, token scrape, and the user did not ask for a dashboard. |
-| Start `hermes dashboard --no-open --skip-build` per fetch | Rejected: mounts the SPA and needs token scraping, for no capability headless `serve` lacks. |
-| Start `hermes serve` per fetch | Chosen: headless, no build, `--port 0`, ready sentinel, token pin. |
-| Adopt an unowned running backend | Rejected: its token and lifetime are outside Bullpen's control. |
-| Use only caches/manifest | Kept as fallback, but loses live provider catalogs. |
-
-**Start sequence.**
-
-```text
-acquire owner.lock (machine-scoped single-owner election)
-  -> generate 32-byte url-safe token (memory only)
-  -> parent creates two pipes:
-       lifeline_r/w  (parent keeps w; supervisor receives r via pass_fds)
-       status_r/w    (supervisor keeps w; parent keeps r)
-  -> parent spawns supervisor with start_new_session=True:
-       python -m server.hermes_backend_supervisor
-         --lifeline-fd <lifeline_r> --status-fd <status_w>
-         --run-id <id> --owner-pid <bullpen-pid>
-         --max-seconds 300 -- <hermes> serve --isolated --host 127.0.0.1 --port 0
-     env: HERMES_HOME=<discovery-home>
-          HERMES_SERVE_HEADLESS=1
-          HERMES_DASHBOARD_SESSION_TOKEN=<token>
-     argv: add -p <profile> only when the discovery home is not already
-           profile-scoped
-  -> parent closes lifeline_r and status_w after spawn
-     supervisor closes lifeline_w and status_r after spawn
-  -> supervisor starts hermes serve with start_new_session=True and records
-       child_pid, child_pgid = os.getpgid(child.pid)
-     --isolated is required: Hermes allows one non-isolated backend per machine,
-     and a refused start is reported as {"state":"error"} on status_fd
-  -> supervisor drains child stdout, forwards lines to its own stdout for logs,
-     and writes one JSON line to status_fd on readiness/error:
-       {"state":"ready","pid":<child_pid>,"pgid":<child_pgid>,"port":<N>}
-       {"state":"error","message":"..."}
-  -> parent reads status_fd with BULLPEN_HERMES_BACKEND_START_TIMEOUT
-  -> parent drains supervisor stdout/stderr in background threads
-  -> poll GET http://127.0.0.1:<N>/api/status until 200
-  -> verify the pinned token with GET /api/model/info
-        X-Hermes-Session-Token: <token>
-     a 401 means token pinning is unsupported; stop and fall back
-   -> mark ready; start the idle timer
-```
-
-**Process and FD layout.**
-
-- Bullpen runs in process group A. The supervisor runs in its own session/group
-  B (`start_new_session=True`). The `hermes serve` child runs in its own
-  session/group C (`start_new_session=True`). Killing C cannot kill B or A;
-  killing B cannot kill A.
-- Only the parent holds the write end of `lifeline`; only the supervisor holds
-  the read end. Only the supervisor holds the write end of `status`; only the
-  parent holds the read end. `pass_fds` (POSIX) transfers the supervisor's fds;
-  `close_fds` defaults stay on for everything else.
-- The supervisor records the child PID and PGID before reporting ready. Bullpen
-  persists both, plus the supervisor PID/PGID, so it can terminate either layer
-  without guessing from a port or command line.
-
-`HERMES_DASHBOARD_SESSION_TOKEN` is the same spawn-env pin the Hermes Desktop
-app uses. Treat it as a versioned contract: always verify with
-`GET /api/model/info`; if it fails, disable auto-start and fall back rather than
-serving an unauthenticated catalog.
-
-**Stop sequence.**
-
-```text
-stop requested (idle timeout, max lifetime, fetch complete, error,
-                Bullpen shutdown, or explicit refresh teardown)
-  -> parent closes lifeline_w (or sends SIGTERM to the supervisor)
-  -> supervisor forwards SIGTERM to child group C
-  -> supervisor waits up to 5s, SIGKILLs group C, reaps the child, exits
-  -> if the supervisor is unresponsive, parent SIGKILLs group B then group C
-  -> verify /api/status is no longer reachable on the port
-  -> remove the state file
-```
-
-Manager shape:
-
-```python
-class HermesDiscoveryBackend:
-    def ensure(self) -> tuple[str, str] | None:
-        """Return (base_url, token), starting one if needed."""
-
-    def release(self) -> None:
-        """Drop one in-flight reference; arm the idle timer at zero."""
-
-    def stop(self) -> None:
-        """Terminate the owned supervisor and child groups, then clear state."""
-```
-
-The supervisor owns the child process group and guarantees cleanup. It monitors
-the lifeline fd for EOF, its own SIGTERM, and the max-lifetime deadline. On any
-of those it forwards SIGTERM to group C, waits 5 seconds, sends SIGKILL, reaps
-the child, and exits. It forwards child stdout/stderr to its own streams and
-reports exactly one ready/error JSON line on the status fd. A failure before
-readiness is reported as `{"state":"error","message":...}`; the parent stops the
-groups and falls back.
-
-**Ownership and orphan prevention.** This is the part that makes auto-start
-safe:
-
-- Bullpen only stops backends it started. A user-started dashboard or `serve`
-  is reused (if usable) but never terminated.
-- The supervisor is a separate process that holds a pipe from Bullpen. If
-  Bullpen exits or is SIGKILLed, the pipe closes and the supervisor terminates
-  the `hermes serve` process group. This is the primary guarantee that no
-  unmanageable backend is left behind.
-- The supervisor also enforces `BULLPEN_HERMES_BACKEND_MAX_SECONDS` (default
-  300) independently of Bullpen.
-- **Single owner per machine.** Hermes already enforces one non-isolated
-  backend per host, so Bullpen's lock must match that scope: an `owner.lock` in
-  the runtime directory, held with `flock`, elects one Bullpen process to
-  start/stop the shared backend. A second process reuses the owner's endpoint or
-  uses cache/manifest; it never starts a duplicate. Ownership is keyed by host,
-  not `(home, profile)`; the profile selects the home the owner runs.
-- A stale ownership record can refuse a new start even when Hermes reports no
-  running process. Bullpen must verify liveness (start time, boot identity, port
-  reachability) before trusting the record, and clear it when the process is gone.
-- Ownership state lives in a machine-local runtime directory, not workspace
-  cache: `BULLPEN_HERMES_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/bullpen/hermes` on
-  Linux, else `$TMPDIR/bullpen-hermes-<uid>` on macOS, else
-  `%LOCALAPPDATA%\Bullpen\hermes\runtime` on Windows. Create it `0700`; write a
-  per-owner file `state-<owner-pid>-<run-id>.json` owner-only with no token.
-- The state records `owner_pid`, `owner_start_time`, `owner_boot_id`,
-  `supervisor_pid`, `supervisor_start_time`, `child_pid`, `child_pgid`, `port`,
-  `started_at`, `run_id`, `home_hash`, and `profile`.
-- The supervisor argv carries `--run-id <id> --owner-pid <pid>`. Orphan
-  resolution verifies the live process start time, boot identity, and the
-  `run_id` marker in the supervisor argv; a state file alone or PID plus
-  command-line matching is never sufficient. If ownership is ambiguous, leave it
-  and report a warning.
-
-- Do **not** call `hermes serve --stop` automatically. It is scoped to the
-  Hermes home, not to our process, so it could stop a backend the user started.
-  Offer the command as a manual recovery hint instead.
-- POSIX is the supported auto-start platform for v1. On Windows, process-tree
-  cleanup needs a Job Object; until that exists, auto-start defaults to off and
-  discovery uses cache/manifest/probe. This is safer than leaving a stray
-  `hermes serve` behind.
-
-**Reuse and concurrency.**
-
-- One in-process manager per `(hermes_home, profile)`. Concurrent catalog
-  requests wait on a condition variable and share one start.
-- The backend stays up for a short idle grace (`BULLPEN_HERMES_BACKEND_IDLE_SECONDS`,
-  default 30s) so opening the picker, then Agent Chat, does not spawn twice. It
-  is always stopped at the max lifetime.
-- Refcount in-flight requests; the idle timer starts only when the count reaches
-  zero.
-- Do not block the picker on startup. Return the cached/manifest catalog
-  immediately, start the backend in the background, and emit an updated
-  `models:hermes:listed` when it is ready. An explicit Refresh may wait up to
-  `BULLPEN_HERMES_BACKEND_START_TIMEOUT` before falling back.
-- Do not persist the token for cross-process reuse. The owner lock elects one
-  Bullpen process per `(home, profile)` to start and stop the backend; other
-  processes use cache/manifest or wait for the owner and never start a duplicate.
-  If the owner dies, a contender takes the lock after verifying the owner's
-  process identity.
-
-**Failure handling.**
-
-- `hermes serve` unsupported (old version, missing `--port`/`--stop`, or exit
-  code 2): skip auto-start and use cache/manifest/probe. Do not silently fall
-  back to `hermes dashboard`, which would trigger a UI build.
-- `[web]` extra missing or backend exits early: log the captured stderr, kill
-  the tree, and fall back to caches with a setup hint.
-- `BACKEND_PORT_IN_USE` despite `--port 0`: retry once, then fall back.
-- Another backend already owns the Hermes home and refuses a second start
-  (host-ownership refusal or exit 78): reuse it only if a token is known;
-  otherwise fall back to cache/manifest. Use `hermes serve --status` for
-  diagnostics; do not kill it.
-- Any startup failure clears the state file and releases the lock; the catalog
-  request still returns cached/curated data.
-- A 401 from the pinned token disables auto-start for that process and surfaces
-  "Hermes version does not support token-pinned discovery" once, not per
-  request.
-
-**Settings.**
-
-| Env var | Default | Purpose |
-|---------|---------|---------|
-| `BULLPEN_HERMES_AUTOSTART_DISCOVERY` | `0` until Phase 3 acceptance, then `1` on POSIX | Enable on-demand `hermes serve` |
-| `BULLPEN_HERMES_BACKEND_IDLE_SECONDS` | `30` | Keep alive for rapid repeat requests |
-| `BULLPEN_HERMES_BACKEND_MAX_SECONDS` | `300` | Hard lifetime cap enforced by the supervisor |
-| `BULLPEN_HERMES_BACKEND_START_TIMEOUT` | `10` | Readiness/status budget |
-| `BULLPEN_HERMES_DASHBOARD_URL` | `http://127.0.0.1:9119` | Loopback origin to reuse; remote requires explicit opt-in |
-| `BULLPEN_HERMES_ALLOW_REMOTE_DASHBOARD` | `0` | Allow HTTPS remote reuse from an explicit allowlist |
-| `BULLPEN_HERMES_MCP_MODE` | `merge` (trusted) | Tightening-only override; untrusted/chat stay `bullpen-only` |
-| `BULLPEN_HERMES_ALLOW_UNSAFE_MCP_MERGE` | `0` | Separately named unsafe opt-in to relax untrusted/chat MCP |
-| `BULLPEN_HERMES_PROFILE` | unset | Profile for discovery home selection |
-| `BULLPEN_HERMES_RUNTIME_DIR` | platform runtime dir | Owner-only backend state |
-
-Docker and Microsandbox deployments may set
-`BULLPEN_HERMES_AUTOSTART_DISCOVERY=0` if they prefer manifest/cache-only
-discovery; the picker still works from cache and declared provider lists. Set
-`BULLPEN_HERMES_BACKEND_IDLE_SECONDS=0` to stop the backend as soon as the
-request batch completes; the default 30-second grace only avoids a restart
-between the options/info/auxiliary calls.
-
-**Manifest client.**
-
-- Use `model_catalog.url` when set, else
-  `https://hermes-agent.nousresearch.com/docs/api/model-catalog.json`.
-- Cache the manifest in the owner-only host runtime directory
-  (`hermes-model-catalog.json`) with the TTL from `model_catalog.ttl_minutes`
-  (default 20 minutes); it contains no credentials.
-- Respect `model_catalog.enabled: false`: do not fetch remotely; use only the
-  local cache and configured providers.
-- Per-provider override URLs from `model_catalog.providers.<name>.url`.
-- Refuse manifest `version` values newer than the supported schema; fall back
-  to the cached copy.
-
-**Provider probe.**
-
-- Only for providers present in `providers`/`custom_providers` with usable
-  credentials.
-- Honor `discover_models: false` by returning the declared `models:` list.
-- Use the configured `api`/`base_url` (or the provider's canonical endpoint),
-  `api_key`/`key_env`, and `api_mode`. Never forward a credential to a host
-  that is not the configured endpoint.
-- Allow `http://` only for loopback/host-local endpoints; require HTTPS
-  otherwise.
-- Probe providers concurrently with a short timeout. A failed probe contributes
-  the declared/curated list, not an error for the whole picker.
-
-**Filtering and ordering.**
-
-- Merge provider rows by normalized id and model rows by exact id.
-- Curated rows first in manifest order; live-only extras after. For providers
-  Hermes marks live-first, reverse that.
-- Drop rows excluded by `model_catalog.excluded_providers` and non-chat rows the
-  source marks.
-- Preserve `description`, `default`, and `recommended` badges.
-- Return `default` from `GET /api/model/recommended-default` when a dashboard is
-  available; otherwise use the manifest's `default: true` entry.
-
-**Transport and cache.**
-
-- Add Socket.IO events mirroring OpenCode: client emits `models:hermes` with
-  `{request_id, refresh, provider?}`; server emits `models:hermes:listed` or
-  `models:hermes:error`.
-- **Credential fingerprint.** Compute a keyed digest:
-  `HMAC-SHA256(cache_secret, canonical_json(input))[:16]`, where `input` contains
-  only `home_hash`, `profile`, sorted provider ids, per-credential-file
-  SHA-256 content hashes, configured route hostnames, manifest URL/schema
-  version, and a catalog schema version. The cache secret is a per-install
-  random value stored in the owner-only runtime directory, not an env var or
-  workspace file. Never include raw tokens, token prefixes/lengths, env values,
-  account IDs, or base URLs.
-- **Cache key.** `(workspace_id, home_hash, profile, fingerprint,
-  catalog_schema_version)`.
-- **Payload.** Persist only public model metadata: provider id, model id,
-  description, badges, and order. Never persist `authenticated`, token presence,
-  account identity, base URLs, or env names; compute `authenticated` live and
-  keep it in memory.
-- **Storage and bounds.** Put the cache in the owner-only host runtime
-  directory, not workspace cache (which may be copied, backed up, or shared).
-  Keep one file per key, prune entries unused for 7 days, and cap providers,
-  models per provider, and total file size.
-- Cache the merged payload for 1 hour; serve stale while refreshing.
-- A manual refresh bypasses the Bullpen cache but still respects the Hermes
-  manifest TTL unless the user explicitly asks for a remote refresh.
-
-**Model validation.**
-
-`server/model_catalog_validator.py` gains a `hermes` entry populated from
-`fetch_hermes_models()`, so the existing validation UI can probe a curated
-subset of real models instead of a hardcoded guess. If the catalog is
-unavailable, omit the provider from validation rather than inventing IDs.
-
-### Execution flow
-
-```
-Run clicked on a Hermes worker
-  -> workers.py / events.py resolves adapter "hermes"
-  -> HermesAdapter.prepare_env_for_run(context)
-       creates isolated HERMES_HOME + TMPDIR
-       resolves the profile source home; copies config/.env/auth/credentials/tokens
-       trusted: merge user mcp_servers + overlay bullpen + all profile
-       untrusted/chat: bullpen-only + read/interactive profile
-  -> HermesAdapter.build_argv()
-       hermes chat --oneshot --query-file - --format stream-json --yolo ...
-  -> SubprocessRunner
-       cwd = workspace
-       prompt -> stdin
-       stdout JSONL -> per-run formatter -> focus view
-       formatter.close() in finally
-  -> parse_output()
-       result -> {success, output, error, usage, failure_class, completion_reason}
-  -> _run_agent dispatches retryable / non_retryable / cancelled
-  -> existing _on_agent_success / _on_agent_error / cancellation path
-```
-
-### Registration and provider metadata
-
-Server files:
-
-- `server/agents/base.py` — `AgentRunContext`, `prepare_env_for_run(context)`,
-  and the `AgentLineFormatter.feed()/close()` contract.
-- `server/agents/hermes_adapter.py` — new.
-- `server/agents/mcp_config.py` — add `hermes_mcp_config()`.
-- `server/agents/__init__.py` — register `"hermes"`.
-- `server/hermes_models.py` — new layered catalog service.
-- `server/hermes_backend.py` — auto-start/reuse/stop manager for the discovery
-  backend.
-- `server/hermes_backend_supervisor.py` — parent-death watchdog and max-lifetime
-  enforcer for `hermes serve`.
-- `server/validation.py` — add `"hermes"` to `VALID_AGENTS` and
-  `VALID_WORKER_COLOR_KEYS`.
-- `server/init.py` — add the default provider color.
-- `server/model_aliases.py` — optional empty `hermes` aliases entry.
-- `server/usage.py` — add `extract_hermes_usage_event()` and dispatch.
-- `server/prompt_hardening.py` — add the Hermes trust-to-toolset branch.
-- `server/workers.py` / `server/events.py` — build `AgentRunContext`, call
-  `prepare_env_for_run`, append/emit formatter `feed()`/`close()` chunks,
-  dispatch `failure_class`, and add the `models:hermes` handler.
-- `server/manager.py` — add the label, provider auth entry, and credential check.
-- `server/model_catalog_validator.py` — build an `AgentRunContext` with
-  `trust_mode=UNTRUSTED` for probes and add Hermes candidates from the catalog
-  service when validation is available.
-
-Frontend files:
-
-- `static/utils.js` — keep `MODEL_OPTIONS.hermes = []` only as a loading
-  fallback, add `"hermes"` to `AI_PROVIDER_OPTIONS`, and add the color to
-  `DEFAULT_AGENT_COLORS`.
-- `static/app.js` — add the `models:hermes` request helper and listeners,
-  mirroring `models:opencode`.
-- `static/components/WorkerConfigModal.js` — provider label map, provider
-  selector, searchable model list, refresh button, and free-text fallback.
-- `static/components/LiveAgentChatTab.js` — same catalog picker for chat.
-- `static/components/TopToolbar.js` — provider color rows, if driven by a
-  hardcoded list rather than `AI_PROVIDER_OPTIONS`.
-
-Proposed color: `#9b7bf5` (violet), distinct from Antigravity teal
-`#0f8b8d`, Claude orange `#da7756`, Codex blue `#5b6fd6`, and OpenCode light
-blue `#63b3ed`.
-
-### Deployment
-
-Docker (`Dockerfile`):
-
-- Pin the installer artifact and the Hermes version; do not pipe an unpinned
-  network script into `bash`:
-
-  ```dockerfile
-  ARG HERMES_VERSION=0.19.0
-  ARG HERMES_INSTALLER_URL=https://hermes-agent.nousresearch.com/install.sh
-  ARG HERMES_INSTALLER_SHA256=<pinned-sha256>
-
-  RUN curl -fsSLo /tmp/hermes-install.sh "$HERMES_INSTALLER_URL" \
-      && echo "$HERMES_INSTALLER_SHA256  /tmp/hermes-install.sh" | sha256sum -c - \
-      && bash /tmp/hermes-install.sh --non-interactive --skip-browser --skip-computer-use \
-      && test "$(hermes --version | awk '{print $2}')" = "$HERMES_VERSION"
-  ```
-
-- If the installer cannot select an exact version, clone the Hermes source at a
-  pinned tag or commit (`HERMES_GIT_REF`) and run its documented setup instead.
-  Verify the checked-out ref and assert `hermes --version` matches
-  `HERMES_VERSION`; fail the build on drift. "Record the resulting version"
-  alone is not reproducible.
-- Ensure `HOME=/home/bullpen` and `HERMES_HOME=/home/bullpen/.hermes` are set
-  before the installer so the launcher lands under the unprivileged user's home.
-- Add `~/.local/bin` to the container `PATH`.
-- Chown the install and data directories to `bullpen`.
-- Validate image size and build duration; this installer pulls its own pinned
-  Python/uv/Node and is substantially heavier than the npm CLIs.
-
-`docker-compose.yml`:
-
-- Add an optional `~/.hermes` mount for users who want their existing auth,
-  config, and MCP servers inside the container.
-- Document that mounting replaces the image's empty Hermes home.
-
-`deploy-sandbox.py`:
-
-- Install Hermes in the base snapshot from the same pinned artifact/ref and
-  version assertion as the Dockerfile; do not use an unpinned installer.
-- Add `BULLPEN_HERMES_PATH` to the runtime env.
-- Add `"hermes"` to the `auth` and `test` target choices.
-- Add a `verify_hermes_auth()` probe:
-
-  ```bash
-  timeout 60s bash -lc 'printf "Reply OK only." | HOME=/home/bullpen hermes -z "Reply OK only."'
-  ```
-
-- Add `"hermes"` to `first-light` if the operator wants a full end-to-end probe.
-- Forward provider keys through the existing `SECRET_ENV_NAMES` path; do not add
-  a second secret-forwarding mechanism.
-
-`server/manager.py`:
-
-- Add `"hermes": "Hermes"` to `AI_PROVIDER_LABELS`.
-- Add a `hermes` entry to `provider_auth_info()`.
-- Implement `hermes_credentials_authenticated(home)`: check
-  `$HERMES_HOME/auth.json`, `$HERMES_HOME/.env` for configured provider keys, or
-  call `hermes auth status <provider>` if the file check is too weak.
+The default formatter delegates each line to the existing
+`format_stream_line()` and returns no buffered data from `close()`. Hermes
+returns a new formatter for every run.
+
+The Hermes formatter:
+
+- buffers text until a newline or 2 KiB boundary,
+- flushes pending text before tool events so output order is preserved,
+- emits compact summaries for common file, shell, search, and web tools,
+- truncates displayed tool output to 2,000 characters,
+- marks `is_error` tool results,
+- flushes on the terminal result and on `close()`,
+- makes `close()` idempotent and non-raising.
+
+Workers and Agent Chat call `close()` after stdout drains and before environment
+finalization, emitting any remaining chunks through the normal output path.
+
+## Result and usage parsing
+
+`parse_output()` uses the last valid `result` event as authoritative.
+
+- `result.text` is the final assistant response.
+- Accumulated text deltas are a fallback only when terminal text is absent.
+- A missing terminal result is a failure, even when the process exits zero.
+- `result.error` or a non-zero `result.exit_code` is a failure.
+- `replay_gap: true` is recorded as a warning; terminal `result.text` remains
+  authoritative.
+- stderr supplies a fallback error after the terminal result and stdout
+  diagnostics.
+
+The adapter result may include optional `retryable` and `cancelled` booleans.
+The worker runner consumes them before falling back to the existing provider
+error text classifier. This is a small generic extension and avoids embedding
+Hermes exit-code knowledge in `workers.py`.
+
+Map `result.tokens` as follows:
+
+| Hermes | Bullpen |
+|---|---|
+| `input` | `input_tokens` |
+| `output` | `output_tokens` |
+| `cache_read` | `cached_input_tokens` |
+| `total` | `total_tokens` |
+
+`cache_write` and auxiliary-call usage are not represented in Bullpen's current
+canonical usage fields and are omitted. Bullpen does not add a second usage-file
+path in the first cut.
+
+## Cancellation and cleanup
+
+Hermes runs use the existing subprocess-runner cancellation and timeout paths.
+On POSIX, cancellation targets the process group, waits for a short grace
+period, and then sends `SIGKILL` if necessary. Windows uses the existing process
+termination behavior until Bullpen has a shared Job Object implementation.
+
+Cleanup order is:
+
+1. drain stdout/stderr,
+2. close the line formatter,
+3. parse the terminal result,
+4. finalize credential refresh,
+5. delete the temporary run directory.
+
+Preparation failures delete any partially created directory. Cleanup failures
+are logged without masking the primary run result.
+
+## Model suggestion service
+
+Add `server/hermes_models.py` with responsibilities limited to local parsing:
+
+- resolve the Hermes home,
+- parse `provider_models_cache.json` defensively,
+- parse configured provider/default model fields from `config.yaml`,
+- normalize provider/model rows,
+- return errors as response data.
+
+The service has no background threads, persistent Bullpen cache, network client,
+credential fingerprint, or subprocess lifecycle.
+
+Expose Socket.IO request/response events consistent with the existing OpenCode
+picker:
+
+- client: `models:hermes`
+- success: `models:hermes:listed`
+- failure: `models:hermes:error`
+
+Reading the small local files may be cached in memory by `(home, mtime, size)`.
+An explicit test helper clears that cache. The service must bound file size,
+provider count, and models per provider before parsing or returning data.
+
+## Registration and UI changes
+
+Server changes:
+
+- `server/agents/hermes_adapter.py`: adapter and formatter.
+- `server/agents/base.py`: `AgentRunContext`, `prepare_env_for_run()`, and
+  `make_line_formatter()` defaults.
+- `server/agents/mcp_config.py`: `hermes_mcp_config()`.
+- `server/agents/__init__.py`: register `hermes`.
+- `server/hermes_models.py`: local suggestion parsing.
+- `requirements.txt`: add the pinned PyYAML dependency used for safe config
+  parsing.
+- `server/validation.py`: allow Hermes workers and provider colors.
+- `server/init.py`: default Hermes color.
+- `server/usage.py`: Hermes terminal usage extraction.
+- `server/prompt_hardening.py`: Hermes trust-to-toolset argv branch.
+- `server/workers.py` and `server/events.py`: construct `AgentRunContext`, use
+  per-run formatters, and consume optional retry/cancellation metadata.
+- `server/manager.py`: label, binary/version status, and setup guidance.
+
+Frontend changes:
+
+- add Hermes to provider options and default colors,
+- add provider/model fields with local suggestions and free-text fallback,
+- use the same selection component for worker configuration and Agent Chat,
+- show local-catalog guidance without blocking custom entry.
+
+Default color: `#9b7bf5`.
+
+## Deployment
+
+Hermes is a bring-your-own installation for local development.
+
+The Hermes installer has a substantially larger dependency footprint than the
+existing npm-based CLIs. It must not increase the default Bullpen image until
+image size, build time, license, and reproducibility have been measured.
+
+The first deployment path is opt-in:
+
+- Hermes 0.23.1 pinned by release tag or source commit,
+- a verified installer checksum or pinned source checkout,
+- non-interactive installation as the unprivileged `bullpen` user,
+- `~/.local/bin` on `PATH`,
+- `hermes --version` asserted during the build,
+- no `hermes update` at container start,
+- an optional Hermes home mount for credentials and provider configuration.
+
+Docker may provide a separate Hermes-enabled target or image variant.
+Microsandbox may add an explicit Hermes installation option to its base snapshot.
+Both reuse the existing secret-environment forwarding mechanism and must pass a
+real first-light one-shot test before being documented as supported.
+
+## Security
+
+- The temporary Hermes home is configuration isolation, not an OS sandbox.
+- Trusted workers run with the user's operating-system authority.
+- Untrusted workers and Agent Chat rely on restricted Hermes toolsets,
+  Bullpen-only MCP, and filtered Bullpen tools.
+- No user plugins or MCP servers are loaded.
+- Config is parsed with `yaml.safe_load`; no YAML constructors execute.
+- MCP commands use argv lists and never invoke a shell.
+- Secret files retain owner-only permissions.
+- Error messages and diagnostics must redact known credential values and must
+  never dump environment variables or auth files.
+- Model suggestions require no network egress.
+- The adapter never writes under `.bullpen/tasks`; ticket operations continue
+  through the running Bullpen server and MCP tools.
+
+## Compatibility gates
+
+Implementation begins with recorded fixtures and the following real-CLI checks
+against the version selected for deployment:
+
+1. stdin prompt transport and terminal `result` shape;
+2. `--yolo`, `--ignore-rules`, `--max-turns`, `--provider`, and `--model`;
+3. `safe,bullpen` toolset resolution after writing the MCP config;
+4. Bullpen MCP tool naming and tool-profile filtering;
+5. temporary-home startup cost with only the verified dependency-runtime links;
+6. two concurrent isolated runs;
+7. gateway idle-exit and temporary-home cleanup behavior;
+8. cancellation and exit codes `75` and `130`;
+9. credential refresh behavior for the supported auth stores.
+
+A failed gate is resolved by narrowing support or raising the minimum Hermes
+version. It does not trigger a second execution path.
+
+## Readiness
+
+This proposal is ready for implementation planning. The product boundaries,
+adapter contract, trust behavior, discovery behavior, and deployment envelope
+are decided. Phase 0 is a mandatory compatibility gate, not an invitation to
+expand scope. Its gateway and runtime-layout checks must pass before production
+code relies on per-run homes. A failure either narrows supported Hermes behavior
+or blocks the integration; it does not add a supervisor or alternate execution
+architecture to the first cut.
 
 ## Implementation plan
 
-### Phase 1 — Core adapter and registration
+### Phase 0: contract fixtures and lifecycle gate
 
-1. Add `server/agents/hermes_adapter.py` with discovery, argv, trust/chat MCP
-   selection, env isolation, streaming formatter, and output parsing.
-2. Extend `AgentAdapter` with `AgentRunContext` and
-   `prepare_env_for_run(context)` (default delegates to `prepare_env()`), plus
-   the `AgentLineFormatter.feed()/close()` contract.
-3. Add the `hermes_mcp_config()` / `merge_hermes_mcp_config()` helpers to
-   `server/agents/mcp_config.py`.
-4. Register `"hermes"` in `server/agents/__init__.py`.
-5. Add `"hermes"` to `VALID_AGENTS` and `VALID_WORKER_COLOR_KEYS`.
-6. Add the backend default color.
-7. Implement `failure_class` parsing and worker/chat dispatch.
-8. Add usage extraction.
-9. Add CAS credential sync and the runner-owned source-home map.
-10. Add the `--yolo` and `--toolsets safe,<mcp-toolset>` capability gate; build
-    the argv only after the MCP entry exists, and fail untrusted/chat closed if
-    the restricted toolset is not positively verified.
-11. Add trust-hardening, no-approval-prompt, failure-class, CAS, and session/
-    state cleanup tests. v1 cannot ship until these pass.
-12. Add PyYAML config parsing and the trusted MCP merge/collision logic.
+1. Confirm Hermes 0.23.1 and record its exact version output and artifact/ref.
+2. Capture successful, provider-error, cancellation, tool-use, and malformed
+   stream fixtures.
+3. Verify the trust/MCP matrix.
+4. Verify the temporary-home runtime layout and gateway cleanup contract.
+5. Verify which credential files may change during a run.
 
-### Phase 2 — Core catalog and picker (cache/manifest)
+Exit condition: one-shot execution can run concurrently with no approval prompt,
+no missing Bullpen tools, and no unbounded per-run process or disk growth.
 
-1. Add `server/hermes_models.py` with cache, manifest, and probe tiers. No
-   supervised backend in this phase.
-2. Add the `models:hermes` Socket.IO handler and `models:hermes:listed` /
-   `models:hermes:error` events in `server/events.py`.
-3. Add owner-only runtime cache files with TTL, stale-while-revalidate, keyed
-   fingerprint, bounded cardinality, and no auth-derived fields.
-4. Add the provider/model picker, refresh action, and color row to
-   `WorkerConfigModal.js`, `LiveAgentChatTab.js`, `static/app.js`, and
-   `static/utils.js`.
-5. Add unit fixtures for the provider cache, manifest, and picker payload.
-6. Feed `server/model_catalog_validator.py` from the catalog service.
-7. Verify core execution parity works with auto-start disabled.
+### Phase 1: core adapter
 
-### Phase 3 — Enhanced discovery backend
+1. Add binary discovery, argv construction, provider/model parsing, and setup
+   errors.
+2. Add `AgentRunContext` and `prepare_env_for_run()`.
+3. Add temporary-home preparation, Bullpen-only YAML config, and conservative
+   credential finalization.
+4. Add the pinned PyYAML dependency.
+5. Add per-run stream formatting and terminal result parsing.
+6. Add usage and optional retry/cancellation metadata.
+7. Register Hermes and add validation/default color entries.
 
-1. Add `server/hermes_backend.py` and `server/hermes_backend_supervisor.py` for
-   on-demand `hermes serve`, FD/status pipes, process groups, token pinning,
-   idle/max-lifetime stop, runtime state, and boot-identity orphan handling.
-2. Build the ephemeral discovery home (`mcp_servers: {}`) and query
-   `/api/model/options`; verify payload parity and no MCP spawning.
-3. Add supervisor/backend fixtures and lifecycle tests.
-4. Keep `BULLPEN_HERMES_AUTOSTART_DISCOVERY=0` until the Phase 3 acceptance gate,
-   then enable by default on POSIX.
-5. Record the compatibility matrix results and gate the flag on them.
+Exit condition: a fake CLI and an installed Hermes CLI can complete trusted and
+untrusted worker runs with correct output, usage, and cleanup.
 
-### Phase 4 — Auth, manager, and MCP
+### Phase 2: Agent Chat and UI
 
-1. Add the manager label, auth detection, and setup guidance.
-2. Verify Bullpen MCP tools appear inside a Hermes run
-   (`mcp__bullpen__list_tickets`) after writing the MCP entry, including a
-   gateway-restart path for cached registration failures.
-3. Verify the dynamic toolset name resolves before launch; fail closed when it
-   does not.
-4. Verify tool profile filtering.
-5. Verify secret redaction in output and errors.
+1. Add Hermes to worker and Agent Chat selectors.
+2. Add provider/model entry and free-text fallback.
+3. Add the local model suggestion service and picker events.
+4. Verify streaming, stop/cancel, conversation logging, and interactive Bullpen
+   tools in Agent Chat.
 
-### Phase 5 — Deployment
+Exit condition: workers and Agent Chat share the same selection rules and both
+remain usable when no model cache exists.
 
-1. Add Hermes to the Docker image and compose docs.
-2. Add Hermes to the Microsandbox base snapshot, runtime env, auth, test, and
-   first-light paths.
-3. Measure image size and first-run latency.
-4. Verify a Docker worker and a Microsandbox worker end to end.
+### Phase 3: deployment and documentation
 
-### Phase 6 — Docs and optional hardening
+1. Build and measure the opt-in Docker target/image.
+2. Add the opt-in Microsandbox installation path.
+3. Run first-light tests in each supported environment.
+4. Document install, auth, provider/model selection, trust behavior, and
+   troubleshooting.
+5. Update README provider lists.
 
-1. User docs in `docs/hermes.md` covering install, auth, model/provider
-   selection, MCP, and troubleshooting.
-2. Update README provider lists.
-3. Optional performance/rate-limit/edge-case hardening after the v1 gates are
-   green.
-
-## Compatibility and prerequisites
-
-The Hermes surfaces used here are external contracts and must be version-gated.
-Rows marked "verified" were exercised against a locally installed Hermes
-`0.23.1 (2026.9.24)`. The rest are provisional and become Phase 3 go/no-go gates.
-Update the matrix when Hermes changes.
-
-| Surface | Minimum | Verification | Fallback |
-|---------|---------|--------------|----------|
-| `hermes serve`, `--port 0`, `HERMES_BACKEND_READY` | 0.19.0; verified 0.23.1 | `hermes serve --help` and smoke test | cache/manifest |
-| `HERMES_DASHBOARD_SESSION_TOKEN` pin + `/api/model/options` | 0.19.0; verified 0.23.1 | pinned token returns 200; no token returns 401 | cache/manifest |
-| `stream-json` schema (`system`/`text`/`tool_use`/`tool_result`/`result`) | 0.19.0; verified 0.23.1 | fixtures from a live one-shot run | provider setup error |
-| Exit codes `75`/`130`/`1` | 0.19.0; `1` verified 0.23.1 | integration test | text classifier |
-| `provider_models_cache.json` shape | 0.19.0; verified 0.23.1 | fixture | manifest/config |
-| `--yolo` | 0.19.0; verified 0.23.1 | `hermes chat --help` | `approvals.mode: off`; if neither, fail setup |
-| `--toolsets safe,<mcp-toolset>` (exists only after an `mcp_servers` entry) | 0.19.0; verified 0.23.1 | capability test proves file/terminal/user-MCP tools absent; unresolved name exits 1 `invalid_params` | none; untrusted/chat fail closed |
-| MCP registration + tool naming (`mcp__bullpen__*`) | verified 0.23.1 | one-shot run calls `list_tickets` | restart gateway once, then fail setup |
-| Shared `installs/` + `cache/` links | verified 0.23.1 | temp home starts in ~2s and serves options | use source home for discovery |
-| Installer/ref | pinned artifact | checksum + version assertion | build failure |
-
-- The `--yolo` and restricted-toolset rows are Phase 1 gates, not discovery
-  gates. v1 cannot ship unless both are positively verified.
-- If the restricted toolset cannot be verified, untrusted workers and Agent Chat
-  must refuse to start; `bullpen-only` is not a substitute for `--toolsets`.
-- Add `BULLPEN_HERMES_MIN_VERSION` (provisional `0.19.0`; raise to the tested
-  floor) and `BULLPEN_HERMES_MAX_TESTED_VERSION` (`0.23.1`).
+Exit condition: every environment advertised as Hermes-capable passes a real
+one-shot worker smoke test using the pinned version.
 
 ## Testing
 
-Mirror the existing adapter tests in `tests/test_agents.py`:
+### Unit tests
 
-- discovery precedence (`BULLPEN_HERMES_PATH`, PATH, fallback paths),
-- `available()` and `unavailable_message()`,
-- argv for trusted, untrusted, and chat runs: every run includes `--yolo`,
-- untrusted/chat includes `--toolsets safe,<mcp-toolset>` built after the MCP
-  entry exists; trusted workers keep their toolsets with the MCP toolset
-  appended (or `hermes-cli,<mcp-toolset>` when unset)
-- a build without `--yolo` falls back to `approvals.mode: off`, and startup
-  fails if neither is available,
-- no trust mode relies on an approval prompt or PTY,
-- `provider:model` splitting, including model IDs containing `/` but no `:`,
-- `prompt_via_stdin()` is true,
-- `prepare_env_for_run(context)` creates an isolated `HERMES_HOME`, copies only
-  the expected files, sets modes, and writes MCP config; a legacy adapter that
-  overrides only `prepare_env` works through the default delegation,
-- the profile-aware source home is resolved and no `-p` is passed with the temp
-  home,
-- `HOME` is unchanged, so cross-agent credential paths remain discoverable,
-- trusted context merges MCP and uses the `all` Bullpen profile; untrusted uses
-  `bullpen-only` + `read`; chat uses `bullpen-only` + `interactive`,
-- user `mcp_servers` entries survive for trusted runs with their `enabled`,
-  `tools`, `headers`, `env`, `trust`, and timeout settings intact; untrusted and
-  chat drop third-party servers,
-- the generated `bullpen` entry overlays an existing `mcp_servers.bullpen` and
-  wins; it is enabled and trusted, while user servers keep their own trust
-  settings, and the source config is unchanged,
-- a Bullpen-like alias for the same `--bp-dir` is suppressed for the run, while
-  one for a different workspace (or a non-Bullpen server with a similar name) is
-  preserved,
-- malformed `mcp_servers` falls back to the generated entry with a warning,
-- preserved user servers without `connect_timeout` get the bounded worker
-  default; unauthenticated OAuth servers are skipped rather than blocking,
-- `mcp-tokens/` is copied and changed token files are synced back per file,
-- `BULLPEN_HERMES_MCP_MODE` is tightening-only: `merge` cannot relax
-  untrusted/chat without the unsafe opt-in; unknown values fail closed,
-- capability test: with a dummy user MCP server configured, untrusted/chat
-  cannot call its tools (toolsets + `bullpen-only`); trusted can,
-- unauthenticated catalog returns `status: "unauthenticated"`, disabled provider
-  rows, `guidance`, and enabled free text,
-- dashboard URL rejects non-loopback origins, userinfo, query/fragment, non-root
-  paths, and redirects; tokens are never sent cross-origin,
-- a second Bullpen process does not start a duplicate backend; owner takeover
-  rejects a PID whose start time/boot identity does not match,
-- a second `hermes serve` on another home is refused and treated as a fallback
-  trigger; `--isolated` allows a concurrent instance,
-- a stale ownership record for a dead process is cleared before declaring the
-  backend unavailable,
-- the temp home symlinks `installs/` and `cache/` instead of copying; startup
-  stays near 2s and `/api/model/options` still returns 200,
-- an unresolved restricted toolset (no `mcp_servers` entry) exits 1 with
-  `invalid_params`, so untrusted/chat fail closed before launch,
-  even if `approvals.mode: off` is available,
-- a cached MCP registration failure is detected at startup and repaired by one
-  gateway restart; the worker does not run without its Bullpen tools,
-- trusted runs symlink `plugins/`; untrusted/chat link no plugin tree, and
-  skills/SOUL/memory are not copied,
-- the source-home path is held in the runner-owned map keyed by `run_tmp` and is
-  absent from the child env,
-- credential sync follows the full CAS decision table: unchanged/unchanged,
-  unchanged/changed, source-changed, both-changed, created, and deleted cases;
-  schema/version mismatch keeps source; no whole-file clobber,
-- a partial copy failure removes the temp tree, forgets the source map, and
-  releases the lock,
-- `model_catalog_validator` builds an `AgentRunContext` with
-  `trust_mode=UNTRUSTED`, so probes are `bullpen-only`/`read` and do not start
-  user MCP servers or plugins,
-- `finalize_env()` is idempotent, best-effort, and never raises,
-- `AgentLineFormatter.feed()`/`close()` return chunks that callers append and
-  emit; close-time fragments are not lost; ordering, malformed JSON, missing
-  `result`, timeout, cancellation, and formatter exceptions are covered,
-- `format_stream_line()` for `system`, `text`, `tool_use`, `tool_result`,
-  `result`, unknown events, and non-JSON lines,
-- delta buffering across multiple `text` events and flush at `result`,
-- `parse_output()` for success, `exit_code: 1`, `exit_code: 75`,
-  `exit_code: 130`, `error`, missing `result`, `replay_gap`, and non-JSON crash
-  output,
-- `failure_class` drives worker behavior: `75` retries, `1` does not, `130`
-  cancels, and Agent Chat never retries,
-- usage extraction from `result.tokens`, including cache read and cache write,
-- concurrent runs do not share formatter state.
+- binary resolution and unavailable messages;
+- version parsing and compatibility warnings;
+- `provider:model` splitting, including additional model colons and slashes;
+- argv for trusted, untrusted, and chat runs;
+- YAML parsing, unknown-key preservation, and complete MCP replacement;
+- generated Bullpen MCP profiles;
+- temporary file permissions and cleanup after preparation failures;
+- credential whole-file compare-and-swap cases;
+- stream delta buffering, tool formatting, truncation, and final flush;
+- result success, missing result, malformed JSON, `75`, `130`, and other
+  failures;
+- usage normalization;
+- local cache/config model parsing and bounded malformed inputs;
+- registry, validation, color, worker UI, and Agent Chat UI coverage.
 
-Catalog service tests (`tests/test_hermes_models.py`):
+### Integration tests with a fake executable
 
-- parse a representative `provider_models_cache.json` row (`fp`, `at`,
-  `models`, `fallback`),
-- parse the curated manifest, including `version`, `default`, `recommended`,
-  and `description`,
-- build a discovery home with `mcp_servers: {}` and preserved model/provider/auth
-  settings; verify `/api/model/options` is identical with and without user MCP
-  servers configured and that no MCP process or plugin is spawned,
-- source precedence: fast response A then C/D; refresh authority B > C > D;
-  field-level B > C > A > D,
-- reuse a running dashboard only from a validated loopback origin; reject
-  userinfo/query/fragment/non-root paths/redirects; remote requires the
-  HTTPS+allowlist opt-in; a headless serve on the default port is left alone,
-- auto-start uses `--port 0`, parses `HERMES_BACKEND_READY` (and the legacy
-  `HERMES_DASHBOARD_READY`), and verifies the pinned token with
-  `GET /api/model/info`,
-- supervisor passes the lifeline fd, writes one ready/error JSON line on the
-  status fd, and records supervisor/child PID and PGID,
-- idle stop, max-lifetime stop, explicit stop, and error-path stop all remove
-  the process and the runtime state file,
-- runtime state is `0700`, outside workspace cache; orphan kill requires a
-  matching boot identity and `run_id`, not PID alone,
-- the supervisor kills the child when the parent lifeline closes (simulated
-  parent death),
-- `BULLPEN_HERMES_AUTOSTART_DISCOVERY=0` disables start; the default is off
-  until the Phase 3 acceptance gate,
-- `hermes serve` unsupported falls back to cache/manifest without starting a
-  dashboard or building the UI,
-- concurrent catalog requests start exactly one backend and share it,
-- a 401 from the pinned token disables auto-start once and falls back,
-- `discover_models: false` uses the declared list and performs no probe,
-- `model_catalog.excluded_providers` filters providers,
-- probes never forward credentials to a host other than the configured
-  endpoint; HTTPS required except loopback,
-- stale cache is served while a background refresh runs, with `stale: true`,
-- one failed provider yields `status: "partial"` and keeps the rest,
-- fully offline with no cache returns declared/curated lists, never an empty
-  dropdown,
-- refresh bypasses the Bullpen cache,
-- credential fingerprint is keyed, deterministic, non-reversible, and contains
-  no raw tokens, env values, account IDs, or base URLs,
-- the serialized cache contains only public model metadata and no
-  authentication-derived fields; cache cardinality is bounded and old entries
-  are pruned,
-- the installed version below the compatibility minimum fails setup; above the
-  max tested warns and falls back unless opted in,
-- merge order and dedupe (curated first, live extras after),
-- `provider:model` parsing with `:` and `/` in model IDs,
-- the payload matches the frontend contract.
+The fake Hermes executable must exercise:
 
-Provider-surface tests:
+- prompt delivery through stdin,
+- environment and temporary-home layout,
+- MCP config contents,
+- concurrent formatter isolation,
+- timeout and cancellation,
+- credential changes during a run,
+- non-zero terminal results.
 
-- validation accepts `agent: "hermes"`,
-- provider color validation accepts `hermes`,
-- manager auth info includes Hermes,
-- frontend provider enumeration tests (if present),
-- retry classification for exit code `75`.
+### Optional real-CLI tests
 
-## Security considerations
-
-1. **Credentials.** Hermes keeps secrets in `$HERMES_HOME/.env`,
-   `auth.json`, and `mcp-tokens/`. The isolated run copies only
-   config/env/auth/credentials/MCP tokens (mode `0600`) into a `0700` temp home
-   and deletes it after the run. Trusted runs preserve user MCP servers, overlay
-   `bullpen`, and link the plugin tree; untrusted/chat use `bullpen-only` and load
-   no plugins. Credential sync follows the CAS decision table, not a whole-file
-   copy. `HOME` stays real so
-   cross-agent credentials resolve; the temp home is configuration hygiene, not
-   containment.
-2. **Approvals.** Always pass `--yolo`; a non-interactive run cannot answer a
-   prompt. Trust is enforced with `--toolsets safe,<mcp-toolset>` for untrusted/chat
-   and `bullpen-only` MCP when a closed surface is required. `--yolo` removes
-   prompts only; it does not grant tools or capabilities.
-3. **Rule injection.** `--ignore-rules` prevents workspace `AGENTS.md`,
-   `SOUL.md`, `.cursorrules`, memory, and skills from silently changing worker
-   behavior. Prompt content remains Bullpen-controlled.
-4. **MCP scope.** Tool profiles limit which Bullpen tools Hermes can see:
-   untrusted workers use `read` (no ticket mutation), chat uses `interactive`
-   (ticket/value writes allowed), and trusted workers use `all`. Preserved user
-   MCP servers add their own tools only in trusted/merge mode; untrusted/chat
-   are `bullpen-only`.
-5. **Secret leakage in logs.** Hermes diagnostics go to stderr; never echo
-   `.env` values or auth tokens in focus output, errors, or tickets.
-6. **Supply chain.** Pin a verified installer artifact/checksum or a git
-   tag/commit, assert `hermes --version`, and fail the build on drift. Do not
-   pipe an unpinned installer into `bash`, and do not run `hermes update` at
-   container start.
-7. **Isolation.** The temp `HERMES_HOME` is configuration hygiene, not a
-   sandbox. Trusted runs keep the real `HOME` and user authority; plugin
-   symlinks are writable. Use the Hermes `terminal` backend (`docker`/`ssh`) or
-   a container for stronger isolation. Untrusted/chat rely on toolsets,
-   `bullpen-only` MCP, and no plugin tree, not OS containment.
-8. **Catalog egress.** The catalog service reads credentials to probe
-   `/models`. Probe only configured endpoints, honor `discover_models: false`,
-   require HTTPS except for loopback, reject redirects that change host, and
-   never log keys. A manifest is data, not a credential allowlist: a model list
-   from a remote manifest must never cause a key to be sent to a new host.
-9. **Discovery backend token and lifetime.** The pinned
-   `HERMES_DASHBOARD_SESSION_TOKEN` and a scraped dashboard token grant full
-   backend access. Keep both in process memory, never write them to tickets,
-   caches, state files, or logs. Bind the auto-started backend to `127.0.0.1` on
-   an ephemeral port, cap its lifetime, and always terminate its process group.
-   The token is visible to same-user processes through the child environment;
-   the loopback bind and short lifetime bound that exposure. A headless
-   `hermes serve` on the default port is never adopted without a known token.
-   Existing dashboard reuse is loopback-only by default, rejects redirects and
-   credentialed URLs, pins one origin, and never forwards a scraped token
-   cross-origin; remote reuse is an explicit HTTPS+allowlist opt-in.
-
-## Open issues
-
-Prioritized. **P0** decisions block implementation. **P1** is required for a
-shippable integration. **P2** is follow-up. Each item states the default
-proposal for implementation.
-
-### P0 — architecture blockers
-
-1. **Credentialed config isolation.**
-   Problem: Hermes reads model/provider config, `.env`, `auth.json`, MCP
-   servers, and skills from `HERMES_HOME`. An empty isolated home loses auth and
-   provider config; copying the whole home drags in sessions, logs, caches, and
-   checkpoints.
-   **Default:** add `AgentRunContext` and `prepare_env_for_run(context)` (default
-   delegates to `prepare_env`) and use a per-run `HERMES_HOME` under the run temp
-   dir. Resolve the profile-aware source home; copy `config.yaml`, `.env`,
-   `auth.json`, `credentials.json`, and (for trusted merges) `mcp-tokens/` when
-   present; keep `HOME` unchanged so cross-agent credentials still resolve.
-   Trusted workers preserve the user's `mcp_servers`, overlay the generated
-   `bullpen` entry, suppress same-workspace Bullpen aliases, and use the `all`
-   profile. Untrusted workers and chat use `bullpen-only` with
-   `read`/`interactive` profiles respectively and do not link or load the plugin
-   tree. Trusted runs symlink `plugins/` (configuration hygiene, not a sandbox)
-   and skip skills/SOUL/memory (disabled by `--ignore-rules`); enforce `0700`
-   directories and `0600` files. Keep the source-home path in a runner-owned map
-   keyed by `run_tmp`, not the child env. Sync auth and changed MCP tokens with
-   the CAS decision table (source-wins, schema-aware merge, no opaque sync).
-   Remove the temp tree, forget the map entry, and release locks on any failure.
-   If a plugin-based provider cannot run from the symlink, require an explicit
-   "use real Hermes home" opt-in rather than silently losing providers.
-
-2. **Non-interactive approvals.**
-   Problem: a non-interactive subprocess cannot answer an approval prompt, so
-   omitting the bypass would let tools be refused or stall.
-   **Default:** always pass `--yolo` for worker and chat runs, matching Claude
-   (`--dangerously-skip-permissions` always), Codex (`approval_policy="never"`
-   always), and OpenCode's default-allow policy. If a build lacks `--yolo`,
-   write `approvals.mode: off` into the temp config; if neither works, fail
-   setup. Enforce trust with `--toolsets safe,<mcp-toolset>` for untrusted/chat;
-   untrusted workers additionally use `bullpen-only` + `read`, while chat uses
-   `bullpen-only` + `interactive` (ticket writes allowed, no filesystem/shell).
-   Trusted workers keep their toolsets with the MCP toolset appended. Never allocate
-   a PTY for approvals. If the restricted toolset cannot be positively verified,
-   untrusted/chat fail closed; this and `--yolo` are Phase 1 gates. Add a
-   regression test proving no trust mode waits on an approval prompt.
-
-3. **Model catalog source of truth.**
-   Problem: the CLI has no non-interactive `models list`; discovery must use the
-   backend API and local caches without requiring the user to start a service.
-   **Default:** implement the layered catalog (A cache, B auto-started headless
-   backend or an existing dashboard, C manifest, D probe). Fast response is A
-   then C/D; refresh authority is B > C > D; field conflicts resolve B > C > A >
-   D. Discovery uses an ephemeral home with `mcp_servers: {}` and never starts
-   user MCP servers or plugins. Always return a next step: usable models, or
-   `status: "unauthenticated"` with disabled provider rows, setup guidance, and
-   enabled free text. Surface `partial`/`stale` and never a dead end. Do not
-   reimplement Hermes' provider-specific Python fetchers; read its caches and
-   documented API.
-
-4. **Per-run streaming formatter.**
-   Problem: Hermes emits `text` deltas, Bullpen's formatter is line-oriented,
-   and adapters are process-wide singletons.
-   **Default:** add `make_line_formatter()` returning a per-run
-   `AgentLineFormatter` whose `feed(line)` and `close()` both return
-   `list[str]`. `workers.py`/`events.py` append every returned chunk to
-   `combined_lines` and emit it in order; `close()` runs in `finally` and its
-   chunks are emitted before `finalize_env()`. `close()` is idempotent and
-   non-raising. The Hermes formatter buffers `text` deltas to line or 2 KB
-   boundaries, flushes pending text before `tool_use`/`tool_result`/unknown
-   events and on EOF/cancel/timeout, and returns the final fragment from
-   `close()` when no `result` arrives. Existing adapters return
-   `[format_stream_line(line)]` and `[]` from `close()`.
-
-5. **Model identity and `provider:model` parsing.**
-   Problem: Bullpen has one model field; Hermes needs a provider and a model,
-   and IDs may contain `/` and `:`.
-   **Default:** use `provider:model` and mirror
-   `hermes_cli.models.parse_model_input()`: split on the first colon only when
-   the left side is a known provider or alias. Keep the model string intact
-   otherwise. The UI exposes a separate provider selector plus a model list, so
-   the encoding is invisible; free text remains for unlisted IDs.
-
-### P1 — required for a shippable integration
-
-6. **YAML config merge and collision handling.**
-   **Default:** add PyYAML to `requirements.txt`, `safe_load` the copied
-   `config.yaml`, preserve every user `mcp_servers` entry, overlay the generated
-   `bullpen` entry (Bullpen wins), suppress only same-`--bp-dir` Bullpen aliases,
-   then `safe_dump` the temp copy. Preserve unknown top-level keys. Losing
-   comments in the temp copy is acceptable; never parse or rewrite the user's
-   real config. Merge is used for trusted workers; untrusted/chat use
-   `bullpen-only` automatically through `prepare_env_for_run(context)`.
-   `BULLPEN_HERMES_MCP_MODE` is tightening-only; relaxing untrusted/chat requires
-   the separately named `BULLPEN_HERMES_ALLOW_UNSAFE_MCP_MERGE=1`. Write the MCP
-   entry **before** building any restricted argv, because the toolset name does
-   not exist until then.
-
-7. **Discovery backend lifecycle and token pinning.**
-   Problem: the API only exists while `hermes dashboard` / `hermes serve` is
-   running; `/api/model/*` requires a token; Hermes allows one non-isolated
-   backend per machine; and a naive spawn can leave a stray process or a stale
-   ownership record that blocks the next start.
-   **Default:** reuse an owned backend only from a validated loopback origin
-   (`127.0.0.1`, `::1`, `localhost`); reject userinfo, redirects, query/fragment,
-   and non-root paths, pin the origin across all calls, and never forward a
-   scraped token cross-origin. Remote reuse requires
-   `BULLPEN_HERMES_ALLOW_REMOTE_DASHBOARD=1`, HTTPS, and an explicit allowlist.
-   Otherwise auto-start `hermes serve --host 127.0.0.1 --port 0` against an
-   ephemeral discovery home with `mcp_servers: {}`, no plugin tree, and symlinked
-   `installs/`+`cache/`, under a supervisor with
-   `HERMES_DASHBOARD_SESSION_TOKEN` pinned and `HERMES_SERVE_HEADLESS=1`. Parent
-   and supervisor exchange a lifeline pipe and a status pipe; the supervisor
-   starts the child in its own process group, reports `{pid, pgid, port}` on the
-   status pipe, and enforces parent death plus a 300-second max lifetime. Keep
-   the backend for a 30-second idle grace, then stop the supervisor/child groups
-   (5-second grace, then SIGKILL). `owner.lock` elects one owner per **machine**
-   (matching Hermes's host-scope rule); per-owner runtime state is `0700` and
-   records owner/supervisor start times, `boot_id`, and `run_id`. Orphan kills
-   verify live process start time + boot identity + the `run_id` argv marker.
-   A refused start ("already running on this host") or a stale record is a
-   fallback trigger, not a fatal error; use `--isolated` only when a second
-   concurrent instance is genuinely required. Auto-start defaults off until the
-   Phase 3 acceptance gate and is POSIX-only in v1; Windows falls back to
-   caches/manifest until a Job Object implementation lands. If `serve` or token
-   pinning is unsupported, fall back to cache/manifest rather than scraping an
-   unowned headless backend.
-
-8. **Provider probe egress and credentials.**
-   **Default:** probe only providers configured in `providers` /
-   `custom_providers`, resolve keys through `api_key`, `key_env`, or the
-   provider's env var, and honor `discover_models: false` by returning the
-   declared `models:` list. Require HTTPS except loopback, refuse cross-host
-   redirects, use a 2-3 second timeout and bounded concurrency, and never log
-   keys. Cache results for one hour.
-
-9. **Catalog freshness, partial failure, cache, and fingerprint.**
-   **Default:** serve stale-while-revalidate, expose `source` and `stale`, and
-   make the Refresh action bypass the Bullpen cache. Respect
-   `model_catalog.ttl_minutes` (default 20 for the manifest, one hour for
-   provider caches). A failing provider contributes its declared/curated list
-   with `status: "partial"`; no credentials yields `status: "unauthenticated"`
-   with disabled providers, `guidance`, and free text. Never block the modal or
-   return a dead end. Key the cache with a keyed, non-reversible fingerprint (no
-   raw tokens/env values), persist only public model metadata (no
-   `authenticated`/account data), store it in the owner-only runtime dir, and
-   bound/prune entries.
-
-10. **MCP overlay and tool profiles.**
-    **Default:** generate `mcp_servers.bullpen` with `hermes_mcp_config()` and
-    `tools.include` from the Bullpen profile. Trusted workers merge user servers
-    and use the `all` profile; untrusted workers use `bullpen-only` + `read`;
-    chat uses `bullpen-only` + `interactive`. Verify `mcp__bullpen__*` names in a
-    real run; user servers keep their own filters and settings. Test read,
-    ticket-write, and interactive profiles.
-
-11. **Usage accounting.**
-    **Default:** use `result.tokens` for main-loop usage. Test `--usage-file`
-    with `chat --oneshot`; if supported, read `total_including_auxiliary` for
-    billing. Map `input`, `output`, `cache_read`, and `total`; leave
-    `cache_write` out unless a canonical Bullpen field is added. Document that
-    auxiliary calls are excluded from the stream result.
-
-12. **Failure classification and retry mapping.**
-    **Default:** `parse_output()` returns `failure_class`: `0` success, `75`
-    retryable, `130` cancelled, `1`/`78`/other non-zero non-retryable. The worker
-    consumes it: retryable allows `_on_agent_error`, non-retryable sets
-    `non_retryable=True` + zero retries, cancelled uses the cancellation path.
-    Agent Chat never retries and surfaces cancellation distinctly. Treat
-    `replay_gap` as a warning. Keep the text classifier as a fallback.
-
-13. **Session and state lifecycle.**
-    **Default:** keep `state.db`, logs, checkpoints, and caches inside the
-    ephemeral `HERMES_HOME` and delete it after the run. Keep `--source tool` so
-    runs do not appear in user session lists. Do not prune the user's real
-    store. Document that mounting a real home changes this behavior.
-
-14. **Installer footprint and reproducibility.**
-    **Default:** install at image build time from a pinned installer
-    artifact/checksum or a pinned git tag/commit, with `--non-interactive
-    --skip-browser --skip-computer-use`, `HOME`/`HERMES_HOME` set, and a
-    `hermes --version` assertion that fails the build on drift. Never run
-    `hermes update` at container start. If the size is unacceptable for the
-    default image, ship an opt-in `bullpen:hermes` variant rather than bloating
-    every deployment.
-
-15. **Sandbox base compatibility.**
-    **Default:** add `git`, `curl`, `tar`, `libatomic1`, and any
-    installer-discovered system libraries to the base; install as the `bullpen`
-    user with `HOME` set; ensure `~/.local/bin` is on `PATH`. Add `hermes` to
-    the `auth`, `test`, and `first-light` paths.
-
-16. **Gateway process and MCP state.**
-    Verified: one-shot `hermes chat` starts and talks to a long-lived
-    `hermes gateway run --quiet --idle-exit` process for that profile. MCP
-    registration happens once per gateway process; a failed registration is
-    cached, and later one-shot runs expose no MCP tools until the gateway is
-    restarted (or `cache/mcp_schema_cache.json` is cleared). The gateway also
-    outlives a single run.
-    **Default:** do not spawn one gateway per worker. Use the user's existing
-    gateway; if none is running, one is started implicitly and left alive, so
-    Bullpen must not assume a run ends all Hermes processes. Validate MCP
-    exposure as part of worker startup (probe for the expected tools), and on
-    failure restart the gateway once or surface setup guidance. Never silently
-    continue a restricted run without its Bullpen tools.
-
-### P2 — follow-up
-
-17. **Windows support.**
-    **Default:** support `%LOCALAPPDATA%\hermes\bin\hermes.cmd`, drive-letter
-    paths, and `;`-separated `PATH`. No PTY requirement for one-shot. Keep
-    discovery auto-start off by default on Windows until cleanup uses a Job
-    Object; use cache/manifest/probe there. Mark Windows best-effort for v1 if
-    installer or MCP paths differ.
-
-18. **Manager auth detection.**
-    **Default:** run `hermes auth status <provider>` with a 2-second timeout and
-    cache the result for 60 seconds; fall back to `auth.json` / `.env` file
-    checks when the command fails. Never block the manager UI; report "unknown"
-    rather than "authenticated" on timeout.
-
-19. **Concurrency and credential refresh.**
-    **Default:** per-run homes, a per-home CAS lock for auth/token sync-back,
-    and bounded catalog probes. Test at least four concurrent Hermes workers and
-    one concurrent catalog refresh.
-
-20. **Cancellation.**
-    **Default:** kill the process group, expect `130`, wait briefly, then
-    `SIGKILL`; reap MCP children. Test cancel and timeout separately.
-
-21. **Stream schema and version pinning.**
-    **Default:** record the compatibility gate's exact min/max tested Hermes
-    versions and the stream-json schema range in run metadata. Fail setup below
-    the minimum, warn above the max tested, add fixtures, ignore unknown events
-    with a debug log, fail if no `result` appears, and treat `replay_gap` as a
-    warning.
-
-22. **Prompt duplication and `--ignore-rules`.**
-    **Default:** always pass `--ignore-rules` so Bullpen's prompt is
-    authoritative, with `BULLPEN_HERMES_IGNORE_RULES=0` as an explicit opt-out.
-    Document that Hermes skills and memory are skipped. Verify MCP loading is
-    unaffected.
-
-23. **Catalog UX polish.**
-    **Default:** a provider-grouped, searchable model list with
-    source/stale/partial badges, default preselection, a visible Refresh action,
-    and a free-text fallback. Use the same picker in worker config and Agent
-    Chat. This is the acceptance bar for "at least as good as OpenCode".
-
-24. **Preserved user MCP startup behavior.**
-    **Default:** only trusted runs preserve user servers; copy `mcp-tokens/` for
-    them, apply a bounded `connect_timeout` to entries that do not set one, skip
-    unauthenticated OAuth servers instead of launching a browser, and
-    log/continue on connection failure. Untrusted/chat are `bullpen-only` by
-    default.
-
-25. **OpenCode approval parity.**
-    OpenCode's adapter only adds `--dangerously-skip-permissions` for trusted
-    non-chat workers; its base policy allows most actions but `.env` reads can
-    still resolve to `ask`. **Default:** pass the skip flag for every
-    non-interactive OpenCode run, or set an allow policy, so chat/untrusted runs
-    cannot hit an `ask`. Antigravity already uses sandboxing rather than
-    approval prompts.
-
-## Non-goals
-
-- Building a Bullpen-native Hermes tool loop or direct API integration.
-- Bundling Hermes credentials or pooling accounts.
-- Reimplementing Hermes' gateway, messaging, skill, cron, or kanban features
-  inside Bullpen.
-- Automating the interactive `hermes model` / `hermes setup` wizards from the
-  Bullpen UI.
+When the pinned Hermes binary and credentials are available, tests verify the
+compatibility gates. They are skipped in ordinary CI but required before a
+Hermes-enabled release.
 
 ## Success criteria
 
-### Core execution parity (v1)
-
-- A Hermes worker runs a real ticket end to end in local, Docker, and
-  Microsandbox deployments.
-- The model picker works from `provider_models_cache.json`, the curated
-  manifest, and free text without starting a backend; it is never a dead end.
-- Focus view shows live tool activity and a clean final answer.
-- Token usage appears in ticket stats.
-- Bullpen MCP tools are available and correctly filtered by tool profile.
-- Trusted workers preserve user-configured MCP servers; untrusted/chat use
-  `bullpen-only`, and untrusted workers cannot write tickets or files.
-- No Hermes run waits on an approval prompt; trust is enforced by
-  `--toolsets`/MCP scope.
-- Credential sync cannot clobber a newer source file; opaque formats are not
-  synced.
-- Users can install and authenticate Hermes independently, with clear setup
-  errors when they have not.
-- No Hermes secret appears in Bullpen tickets, logs, or workspace config.
-
-### Enhanced catalog discovery (flagged)
-
-- Discovery works without the user starting a dashboard: Bullpen auto-starts a
-  headless backend against a discovery home with `mcp_servers: {}`.
-- Opening the picker never spawns a user MCP server, launches OAuth, or contacts
-  an unrelated service; the catalog payload matches a run with MCP disabled.
-- No auto-started backend process is left after the idle/max lifetime, Bullpen
-  shutdown, or a Bullpen crash; orphan cleanup survives reboot.
-- The richer picker matches or exceeds OpenCode's catalog UX, including
-  metadata, default selection, stale/partial provenance, and refresh.
-- The compatibility matrix passes; auto-start stays off until this milestone is
-  accepted.
+- A trusted Hermes worker completes a real ticket and can use Bullpen MCP tools.
+- An untrusted worker cannot use filesystem, terminal, or mutating Bullpen tools.
+- Agent Chat can use interactive Bullpen tools without filesystem or terminal
+  tools.
+- No run waits for user approval.
+- Focus view shows ordered assistant text and bounded tool activity.
+- The final answer and main-loop token usage are recorded once.
+- Exit `75` follows normal retry policy; cancellation is never retried.
+- Model selection works with local suggestions or free text and performs no
+  network access.
+- Concurrent runs do not share formatter state or overwrite newer credentials.
+- A run leaves no unbounded per-run process, temporary directory, or copied
+  runtime tree.
+- No Hermes secret appears in tickets, logs, workspace config, or model caches.
+- Existing adapters retain their current behavior through default base-class
+  implementations.
 
 ## Sources
 
-- Hermes CLI commands, including `hermes serve`, `--port 0`, ready sentinels,
-  `--stop`, and `--status`:
+- Hermes CLI commands:
   <https://github.com/NousResearch/hermes-agent/blob/main/website/docs/reference/cli-commands.md>
-- Hermes headless backend (`serve` vs `dashboard`, no SPA, pinned token):
-  <https://github.com/NousResearch/hermes-agent/pull/55923>
-- Headless token-pinning behavior and the SPA-scrape limitation:
-  <https://github.com/NousResearch/hermes-agent/issues/62666>
 - Hermes MCP:
   <https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp>
 - Hermes installation:
   <https://hermes-agent.nousresearch.com/docs/getting-started/installation>
-- Hermes model configuration and REST catalog endpoints:
+- Hermes model configuration:
   <https://hermes-agent.nousresearch.com/docs/user-guide/configuring-models>
-- Hermes model catalog reference (manifest schema, caches, TTLs):
-  <https://hermes-agent.nousresearch.com/docs/reference/model-catalog>
-- Hermes web dashboard REST API:
-  <https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard>
-- Live curated manifest:
-  <https://hermes-agent.nousresearch.com/docs/api/model-catalog.json>
-- Hermes model discovery implementation (`provider_models_cache.json`,
-  `provider_model_ids()`):
-  <https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/models.py>
-- Hermes toolsets reference (`safe`, `file`, `terminal`, dynamic `mcp-<server>`):
+- Hermes toolsets:
   <https://hermes-agent.nousresearch.com/docs/reference/toolsets-reference>
-- OpenCode permissions (`allow`/`deny`/`ask`, non-interactive clients):
-  <https://opencode.ai/docs/permissions/>
-- Hermes CLI overview: <https://hermes-agent.ai/tools/hermes-agent-cli>
