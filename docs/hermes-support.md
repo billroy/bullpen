@@ -341,14 +341,14 @@ It copies only:
 It does not copy sessions, logs, checkpoints, `mcp-tokens`, plugins, skills,
 memory, or rule files.
 
-Hermes installations may keep a large runtime under `installs/` and dependency
-cache directories such as `cache/uv`. The temporary home may symlink only the
-immutable or dependency-only directories verified by the compatibility gate.
-It must not link the entire mutable Hermes cache, including MCP schemas, model
-state, or session data. The links are a performance optimization, not a security
-boundary. If the installed Hermes version cannot run with this layout, the
-compatibility spike must select one stable alternative before the adapter is
-implemented; Bullpen must not copy hundreds of megabytes per run.
+The compatibility spike first runs with no shared runtime links. Hermes
+installations may keep a large runtime under `installs/` and dependency cache
+directories such as `cache/uv`; if the minimal home cannot start without
+rebuilding that runtime, the spike may test links to the exact directories that
+are required. It must not link the entire mutable Hermes cache, including MCP
+schemas, model state, or session data. Any accepted links are a performance
+optimization, not a security boundary, and must be shown not to receive
+unexpected run state. Bullpen must not copy hundreds of megabytes per run.
 
 Directory mode is `0700`; copied secret files are `0600`. The temporary home is
 deleted after the run.
@@ -385,20 +385,27 @@ mcp_servers:
 
 ### Credential refresh
 
-Hermes may refresh `auth.json` or `credentials.json` during a run. Bullpen uses
-a conservative whole-file compare-and-swap policy:
+The first-cut default is no credential synchronization. The compatibility spike
+records whether Hermes changes `auth.json`, `credentials.json`, or another auth
+store during a one-shot run and whether discarding that change causes a later
+run to refresh repeatedly or fail.
 
-1. Record the source file hash when it is copied.
-2. At finalize, do nothing when the temporary file is unchanged.
-3. If the temporary file changed and the source hash is unchanged, atomically
-   replace the source file under a per-home lock.
-4. If the source changed or was deleted concurrently, keep the source and log
+Synchronization is added only when the spike proves it is necessary. It is then
+limited to the specific observed file and follows the narrow pattern used by the
+Claude adapter:
+
+1. Copy the known source file and record its hash.
+2. Serialize refresh attempts for that source home with one process-local lock.
+3. At finalize, do nothing when the temporary file is unchanged.
+4. If the temporary file changed and the source hash is unchanged, validate the
+   expected top-level shape and atomically replace the source file.
+5. If the source changed or was deleted concurrently, keep the source and log
    that the run's refresh was discarded.
-5. Never merge opaque credential structures.
-6. Never sync `config.yaml`, `.env`, caches, or token directories.
 
-Finalization is best-effort and must not change a successful agent result into a
-failure. It never logs credential contents.
+Bullpen never merges opaque credential structures and never synchronizes
+`config.yaml`, `.env`, caches, or token directories. Finalization is best-effort
+and must not change a successful agent result into a failure. It never logs
+credential contents.
 
 ### Gateway lifecycle compatibility gate
 
@@ -494,7 +501,7 @@ Cleanup order is:
 1. drain stdout/stderr,
 2. close the line formatter,
 3. parse the terminal result,
-4. finalize credential refresh,
+4. finalize the one observed credential file, if the spike requires sync,
 5. delete the temporary run directory.
 
 Preparation failures delete any partially created directory. Cleanup failures
@@ -601,7 +608,8 @@ against the version selected for deployment:
 2. `--yolo`, `--ignore-rules`, `--max-turns`, `--provider`, and `--model`;
 3. `safe,bullpen` toolset resolution after writing the MCP config;
 4. Bullpen MCP tool naming and tool-profile filtering;
-5. temporary-home startup cost with only the verified dependency-runtime links;
+5. temporary-home startup cost with no runtime links first, then only exact
+   verified dependency-runtime links if required;
 6. two concurrent isolated runs;
 7. gateway idle-exit and temporary-home cleanup behavior;
 8. cancellation and exit codes `75` and `130`;
@@ -626,10 +634,18 @@ architecture to the first cut.
 
 1. Confirm Hermes 0.23.1 and record its exact version output and artifact/ref.
 2. Capture successful, provider-error, cancellation, tool-use, and malformed
-   stream fixtures.
+   stream fixtures under `tests/fixtures/hermes/`.
 3. Verify the trust/MCP matrix.
 4. Verify the temporary-home runtime layout and gateway cleanup contract.
 5. Verify which credential files may change during a run.
+6. Write a short contract report recording commands, timings, filesystem
+   changes, descendant-process behavior, and the go/block decision for each
+   compatibility gate.
+
+The spike operates only on copied temporary configuration. It never executes
+against mutable source configuration. Fixtures and the report must redact
+tokens, credential contents, account identifiers, session IDs, and other
+user-specific values before they are written to the repository.
 
 Exit condition: one-shot execution can run concurrently with no approval prompt,
 no missing Bullpen tools, and no unbounded per-run process or disk growth.
@@ -639,8 +655,8 @@ no missing Bullpen tools, and no unbounded per-run process or disk growth.
 1. Add binary discovery, argv construction, provider/model parsing, and setup
    errors.
 2. Add `AgentRunContext` and `prepare_env_for_run()`.
-3. Add temporary-home preparation, Bullpen-only YAML config, and conservative
-   credential finalization.
+3. Add temporary-home preparation and Bullpen-only YAML config. Add narrow
+   credential finalization only if Phase 0 proves it necessary.
 4. Add the pinned PyYAML dependency.
 5. Add per-run stream formatting and terminal result parsing.
 6. Add usage and optional retry/cancellation metadata.
@@ -683,7 +699,8 @@ one-shot worker smoke test using the pinned version.
 - YAML parsing, unknown-key preservation, and complete MCP replacement;
 - generated Bullpen MCP profiles;
 - temporary file permissions and cleanup after preparation failures;
-- credential whole-file compare-and-swap cases;
+- credential non-sync behavior and, only if Phase 0 requires synchronization,
+  the selected file's lock/validation/compare-and-swap cases;
 - stream delta buffering, tool formatting, truncation, and final flush;
 - result success, missing result, malformed JSON, `75`, `130`, and other
   failures;
@@ -700,14 +717,14 @@ The fake Hermes executable must exercise:
 - MCP config contents,
 - concurrent formatter isolation,
 - timeout and cancellation,
-- credential changes during a run,
+- observation of credential changes during a run,
 - non-zero terminal results.
 
-### Optional real-CLI tests
+### Release-gated real-CLI tests
 
-When the pinned Hermes binary and credentials are available, tests verify the
-compatibility gates. They are skipped in ordinary CI but required before a
-Hermes-enabled release.
+Tests against the pinned Hermes binary are mandatory for Phase 0 and before a
+Hermes-enabled release. They may be skipped in ordinary CI when the binary or
+credentials are unavailable.
 
 ## Success criteria
 
@@ -721,7 +738,8 @@ Hermes-enabled release.
 - Exit `75` follows normal retry policy; cancellation is never retried.
 - Model selection works with local suggestions or free text and performs no
   network access.
-- Concurrent runs do not share formatter state or overwrite newer credentials.
+- Concurrent runs do not share formatter state. If credential synchronization
+  is required, it cannot overwrite a concurrently changed source file.
 - A run leaves no unbounded per-run process, temporary directory, or copied
   runtime tree.
 - No Hermes secret appears in tickets, logs, workspace config, or model caches.
