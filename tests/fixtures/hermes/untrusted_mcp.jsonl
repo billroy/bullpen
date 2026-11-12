@@ -1,0 +1,7 @@
+{"model":"qwen/qwen3.8-27b","session_id":"<session-id>","subtype":"init","timestamp":"<timestamp-ms>","type":"system"}
+{"input":{"names":["mcp__bullpen__list_tickets"]},"name":"tool_describe","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_use"}
+{"duration_ms":6,"is_error":false,"name":"tool_describe","output":"<redacted-tool-output>","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_result"}
+{"input":{},"name":"mcp__bullpen__list_tickets","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_use"}
+{"duration_ms":29,"is_error":false,"name":"mcp__bullpen__list_tickets","output":"<redacted-tool-output>","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_result"}
+{"text":"<assistant-text>","timestamp":"<timestamp-ms>","type":"text"}
+{"duration_ms":47498,"exit_code":0,"session_id":"<session-id>","text":"<assistant-text>","timestamp":"<timestamp-ms>","tokens":{"cache_read":0,"cache_write":0,"input":16733,"output":178,"total":16911},"type":"result"}

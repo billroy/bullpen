@@ -35,8 +35,8 @@ dashboard, or provider-specific discovery logic.
    user-configured MCP servers. This matches the isolated configuration used by
    the OpenCode adapter and avoids launching unrelated services.
 4. **Hermes owns authentication.** Bullpen reads/copies the minimum Hermes state
-   needed for a run but does not broker, inspect deeply, or persist secrets in a
-   workspace.
+   needed for a short-lived named profile but does not broker, inspect deeply,
+   or persist secrets in a workspace.
 5. **Model discovery is advisory.** Existing local Hermes cache/config data may
    populate suggestions. Free-text provider and model entry always remains
    available. Discovery failure never blocks a configured run.
@@ -82,7 +82,7 @@ workflows before they are added.
 The supported execution command is:
 
 ```bash
-hermes chat --oneshot --query-file - --format stream-json
+hermes --profile <run-profile> chat --oneshot --query-file - --format stream-json
 ```
 
 The integration relies on the following Hermes behavior, verified against
@@ -124,11 +124,16 @@ fallback error source and is never treated as assistant text.
 | Exit code | Meaning | Bullpen behavior |
 |---|---|---|
 | `0` | Completed | Success when a valid terminal result exists |
-| `75` | Temporary provider failure | Retry through the existing worker policy |
 | `130` | Interrupted | Cancellation; never retry |
 | other non-zero | Failure | Do not retry unless the existing text classifier identifies a retryable provider error |
 
 Agent Chat never retries automatically.
+
+Hermes uses exit `75` for transient failures only when its own Kanban worker
+authority is active through `HERMES_KANBAN_TASK`. Bullpen does not set that
+environment, so exit `75` is not part of the adapter contract. If it is ever
+observed, it is handled as an ordinary non-zero exit by the existing fallback
+classifier.
 
 ## User experience
 
@@ -240,7 +245,7 @@ names `BULLPEN_HERMES_PATH` without falling back silently to a different binary.
 The base argv is:
 
 ```text
-hermes chat
+hermes --profile <generated-name> chat
   --oneshot
   --query-file -
   --format stream-json
@@ -267,7 +272,7 @@ non-interactively. Trust is enforced through tool availability:
 
 | Run type | Hermes toolsets | Bullpen MCP profile |
 |---|---|---|
-| Trusted worker | `hermes-cli,bullpen` | `all` |
+| Trusted worker | `coding,bullpen` | `all` |
 | Untrusted worker | `safe,bullpen` | `read` |
 | Agent Chat | `safe,bullpen` | `interactive` |
 
@@ -278,7 +283,7 @@ server named `bullpen` before spawning the process.
 
 An integration fixture and a real-CLI smoke test must prove that:
 
-- `hermes-cli,bullpen` exposes the normal built-in tools and Bullpen MCP,
+- `coding,bullpen` exposes Hermes's coding tools and Bullpen MCP,
 - `safe,bullpen` resolves,
 - untrusted workers have no filesystem or terminal tools,
 - the `read` profile cannot mutate tickets or values,
@@ -312,59 +317,76 @@ class AgentAdapter:
 ```
 
 Existing adapters inherit the default. Hermes overrides it to select the MCP
-tool profile and create its isolated home.
+tool profile and create its isolated named profile.
 
 Workers and Agent Chat may continue building argv before entering the subprocess
 runner. The runner must call `prepare_env_for_run(context)` before `Popen`.
 There is no requirement to create the config before constructing argv: the
 server name is fixed, and the config is present before Hermes starts.
 
-### Isolated run home
+### Isolated run profile
 
-Each run receives a private temporary directory containing a temporary
-`HERMES_HOME`. The adapter leaves the process `HOME` unchanged so Hermes can use
-its documented cross-agent credential lookup behavior.
+Each run receives a uniquely named Hermes profile under the selected Hermes
+root:
 
-The adapter resolves the source home in this order:
+```text
+<hermes-root>/profiles/bullpen-<pid>-<random>/
+```
+
+The adapter leaves the process `HOME` unchanged, sets `HERMES_HOME` to the
+selected root, and invokes Hermes with `--profile <name>`. Named profiles are
+Hermes's supported isolation unit and reuse the installed machine runtime. The
+Phase 0 spike rejected a standalone temporary `HERMES_HOME`: it materialized
+638 MB cold, still materialized about 469 MB with partial runtime links, and
+caused shared dependency-state contention during concurrent startup.
+
+The adapter resolves the Hermes root in this order:
 
 1. `BULLPEN_HERMES_HOME`,
 2. `HERMES_HOME`,
 3. `~/.hermes`.
 
-It copies only:
+The profile contains only:
 
 - `config.yaml`, after parsing and replacing `mcp_servers`,
 - `.env`,
 - `auth.json`,
-- `credentials.json`.
+- `credentials.json`,
+- a Bullpen ownership marker used only for safe stale-profile cleanup.
 
-It does not copy sessions, logs, checkpoints, `mcp-tokens`, plugins, skills,
-memory, or rule files.
+It does not copy or link `installs/`, `tools/`, caches, sessions, logs,
+checkpoints, `mcp-tokens`, plugins, skills, memory, or rule files from the root.
+Hermes may create profile-local runtime state while running; the spike measured
+about 10 MB per completed standalone profile.
 
-The compatibility spike first runs with no shared runtime links. Hermes
-installations may keep a large runtime under `installs/` and dependency cache
-directories such as `cache/uv`; if the minimal home cannot start without
-rebuilding that runtime, the spike may test links to the exact directories that
-are required. It must not link the entire mutable Hermes cache, including MCP
-schemas, model state, or session data. Any accepted links are a performance
-optimization, not a security boundary, and must be shown not to receive
-unexpected run state. Bullpen must not copy hundreds of megabytes per run.
-
-Directory mode is `0700`; copied secret files are `0600`. The temporary home is
-deleted after the run.
+The profile directory is `0700`; copied secret files and the ownership marker
+are `0600`. The profile name is generated internally and is never derived from
+a ticket title, assignee, or workspace path. The selected root and its
+`profiles/` directory must be writable; otherwise Hermes is unavailable with
+actionable setup guidance.
 
 ### YAML configuration
 
-Hermes reads MCP configuration from `config.yaml`, so Bullpen parses the copied
-file with `yaml.safe_load`. It preserves provider/model settings and unknown
-top-level keys, then replaces the entire `mcp_servers` value with the generated
-Bullpen entry. A missing or empty source file starts from an empty mapping so an
-environment-authenticated run with explicit provider/model values can work. A
-non-empty malformed file or non-mapping root fails with an actionable
-configuration error rather than silently discarding provider setup.
+Hermes reads MCP and gateway configuration from the profile's `config.yaml`,
+so Bullpen parses the root file with `yaml.safe_load`. It preserves
+provider/model settings and unknown top-level keys, replaces the entire
+`mcp_servers` value with the generated Bullpen entry, and sets:
 
-Bullpen writes only the temporary copy. Comments and formatting do not need to
-be preserved because the source file is never rewritten.
+```yaml
+gateway:
+  standalone: true
+  unmanaged_idle_exit_seconds: 3
+```
+
+Existing unrelated `gateway` keys are preserved. The two lifecycle keys above
+are authoritative for the run profile. A missing or empty root file starts
+from an empty mapping so an environment-authenticated run with explicit
+provider/model values can work. A non-empty malformed file or non-mapping root
+fails with an actionable configuration error rather than silently discarding
+provider setup.
+
+Bullpen writes only the named profile copy. Comments and formatting do not need
+to be preserved because the source file is never rewritten.
 
 Add `hermes_mcp_config()` to `server/agents/mcp_config.py`. It reuses
 `bullpen_mcp_server_spec()` and emits:
@@ -383,46 +405,35 @@ mcp_servers:
       include: [<names selected by the Bullpen profile>]
 ```
 
-### Credential refresh
+### Credential behavior
 
-The first-cut default is no credential synchronization. The compatibility spike
-records whether Hermes changes `auth.json`, `credentials.json`, or another auth
-store during a one-shot run and whether discarding that change causes a later
-run to refresh repeatedly or fail.
+The first cut never synchronizes credentials back from a run profile. Phase 0
+observed no source credential changes and found no reason for compare-and-swap
+write-back. Bullpen copies the supported credential files as opaque bytes,
+never merges their structures, and never synchronizes `config.yaml`, `.env`,
+caches, or token directories. It never logs credential contents.
 
-Synchronization is added only when the spike proves it is necessary. It is then
-limited to the specific observed file and follows the narrow pattern used by the
-Claude adapter:
+### Gateway lifecycle
 
-1. Copy the known source file and record its hash.
-2. Serialize refresh attempts for that source home with one process-local lock.
-3. At finalize, do nothing when the temporary file is unchanged.
-4. If the temporary file changed and the source hash is unchanged, validate the
-   expected top-level shape and atomically replace the source file.
-5. If the source changed or was deleted concurrently, keep the source and log
-   that the run's refresh was discarded.
+Each generated profile sets `gateway.standalone: true`. This is required, not a
+performance preference. Without it, Hermes 0.23.1 starts the default-profile
+multiplexing gateway, applies the root's 600-second idle setting, retains
+profile log handles, and can recreate a deleted profile database.
 
-Bullpen never merges opaque credential structures and never synchronizes
-`config.yaml`, `.env`, caches, or token directories. Finalization is best-effort
-and must not change a successful agent result into a failure. It never logs
-credential contents.
+The verified standalone behavior is:
 
-### Gateway lifecycle compatibility gate
+- the profile gateway may remain alive briefly after the one-shot child exits,
+- it observes `unmanaged_idle_exit_seconds: 3`,
+- two concurrent profiles create independent gateways and both complete,
+- the gateways retire within the bounded cleanup window,
+- deleting the profile after retirement stays deleted.
 
-Hermes 0.23.1 may route one-shot chat through a gateway process associated with
-the active Hermes home. Before implementation, a compatibility test must record:
-
-- whether a one-shot run leaves a gateway alive,
-- whether that gateway retains the temporary home or MCP registration,
-- whether two concurrent temporary homes create independent gateways,
-- whether an idle gateway exits without Bullpen intervention,
-- whether deleting the temporary home after the one-shot child exits is safe.
-
-The accepted first-cut behavior is the simplest verified behavior that leaves
-no unbounded per-run processes. Bullpen will not implement a general gateway
-supervisor. If Hermes cannot satisfy that condition with one-shot mode and its
-documented idle-exit behavior, Hermes support is blocked pending an upstream
-CLI lifecycle option or a separately approved persistent-home design.
+Bullpen polls the exact profile gateway PID for up to 15 seconds after the
+one-shot process exits. It does not kill or adopt unrelated Hermes gateways. If
+the PID remains live, Bullpen keeps the profile, logs a redacted cleanup warning,
+and treats cleanup as non-fatal. A later conservative stale-profile sweep may
+remove only Bullpen-marked profiles whose recorded gateway PID is no longer
+live.
 
 ## Streaming
 
@@ -501,11 +512,12 @@ Cleanup order is:
 1. drain stdout/stderr,
 2. close the line formatter,
 3. parse the terminal result,
-4. finalize the one observed credential file, if the spike requires sync,
-5. delete the temporary run directory.
+4. wait up to 15 seconds for the standalone profile gateway to retire,
+5. delete the exact Bullpen-owned profile directory when its gateway is dead.
 
-Preparation failures delete any partially created directory. Cleanup failures
-are logged without masking the primary run result.
+Preparation failures delete any partially created profile. Cleanup failures are
+logged without masking the primary run result. Cleanup never targets the Hermes
+root or the whole `profiles/` directory.
 
 ## Model suggestion service
 
@@ -576,7 +588,8 @@ The first deployment path is opt-in:
 - `~/.local/bin` on `PATH`,
 - `hermes --version` asserted during the build,
 - no `hermes update` at container start,
-- an optional Hermes home mount for credentials and provider configuration.
+- a writable Hermes root mount for credentials, provider configuration, and
+  short-lived Bullpen profiles.
 
 Docker may provide a separate Hermes-enabled target or image variant.
 Microsandbox may add an explicit Hermes installation option to its base snapshot.
@@ -585,7 +598,7 @@ real first-light one-shot test before being documented as supported.
 
 ## Security
 
-- The temporary Hermes home is configuration isolation, not an OS sandbox.
+- The temporary Hermes profile is configuration isolation, not an OS sandbox.
 - Trusted workers run with the user's operating-system authority.
 - Untrusted workers and Agent Chat rely on restricted Hermes toolsets,
   Bullpen-only MCP, and filtered Bullpen tools.
@@ -593,6 +606,8 @@ real first-light one-shot test before being documented as supported.
 - Config is parsed with `yaml.safe_load`; no YAML constructors execute.
 - MCP commands use argv lists and never invoke a shell.
 - Secret files retain owner-only permissions.
+- Bullpen writes only uniquely named, marked children of the selected Hermes
+  root's `profiles/` directory and removes only those exact children.
 - Error messages and diagnostics must redact known credential values and must
   never dump environment variables or auth files.
 - Model suggestions require no network egress.
@@ -601,92 +616,147 @@ real first-light one-shot test before being documented as supported.
 
 ## Compatibility gates
 
-Implementation begins with recorded fixtures and the following real-CLI checks
-against the version selected for deployment:
+Phase 0 is complete for Hermes 0.23.1. The recorded report and redacted fixtures
+are under `investigations/hermes-p0-spike/` and `tests/fixtures/hermes/`.
 
-1. stdin prompt transport and terminal `result` shape;
-2. `--yolo`, `--ignore-rules`, `--max-turns`, `--provider`, and `--model`;
-3. `safe,bullpen` toolset resolution after writing the MCP config;
-4. Bullpen MCP tool naming and tool-profile filtering;
-5. temporary-home startup cost with no runtime links first, then only exact
-   verified dependency-runtime links if required;
-6. two concurrent isolated runs;
-7. gateway idle-exit and temporary-home cleanup behavior;
-8. cancellation and exit codes `75` and `130`;
-9. credential refresh behavior for the supported auth stores.
+The real CLI verified:
 
-A failed gate is resolved by narrowing support or raising the minimum Hermes
-version. It does not trigger a second execution path.
+1. stdin prompt transport, JSONL events, terminal results, and token usage;
+2. the selected non-interactive argv flags, excluding unsupported
+   `--run-budget`;
+3. `coding,bullpen` and `safe,bullpen` toolset resolution;
+4. Bullpen MCP naming and the 17-tool trusted, 8-tool read-only, and 15-tool
+   Agent Chat profiles;
+5. concurrent standalone named profiles without dependency-runtime copies;
+6. standalone gateway idle exit and stable profile deletion;
+7. SIGINT cancellation with a terminal result and exit `130`;
+8. provider failures both with and without a terminal result;
+9. unchanged source credentials.
+
+Every Hermes-enabled release reruns the real-CLI smoke suite against its pinned
+artifact. A failed gate narrows support or raises the supported version; it does
+not add a second adapter path.
 
 ## Readiness
 
-This proposal is ready for implementation planning. The product boundaries,
-adapter contract, trust behavior, discovery behavior, and deployment envelope
-are decided. Phase 0 is a mandatory compatibility gate, not an invitation to
-expand scope. Its gateway and runtime-layout checks must pass before production
-code relies on per-run homes. A failure either narrows supported Hermes behavior
-or blocks the integration; it does not add a supervisor or alternate execution
-architecture to the first cut.
+This proposal is ready for implementation. The product boundaries, adapter
+contract, trust behavior, profile lifecycle, discovery behavior, and deployment
+envelope are decided. Phase 0 passed after narrowing isolation to standalone
+named profiles and the trusted tool surface to `coding,bullpen`.
+
+Implementation remains comparable in scope to the OpenCode adapter. The only
+generic framework changes are the per-run context and formatter factories.
+Hermes-specific profile, YAML, stream, and model-cache behavior stays in Hermes
+modules.
+
+## Issues
+
+No issue currently blocks implementation planning. The following issues must be
+tracked during the build:
+
+1. **Crash-orphaned profiles.** A process crash can bypass normal cleanup and
+   leave roughly 10 MB under the Hermes root. First-cut proposal: write a
+   `0600` ownership marker containing a schema version and creation time, then
+   perform a bounded startup sweep of marked `bullpen-*` profiles older than 24
+   hours only when their recorded gateway PID is absent or dead. Never infer
+   ownership from the name alone. This needs failure-injection tests before it
+   is enabled.
+2. **Writable Hermes root.** Named profiles require write access to
+   `<hermes-root>/profiles`. Read-only credential mounts therefore cannot run
+   Hermes workers. First-cut proposal: fail setup with direct guidance; do not
+   fall back to a copied runtime or a second home strategy. Docker and
+   Microsandbox documentation must call out the writable profile requirement.
+3. **Terminal-less provider failure.** An unreachable endpoint emitted `system`
+   and then remained pending until the external deadline. The shared Bullpen
+   wall-clock timeout must terminate the process group, close the formatter,
+   and return a useful failure even without `result`. Fake-CLI integration tests
+   must make this deterministic.
+4. **Hermes version drift.** The lifecycle contract is verified only for
+   0.23.1. Newer versions may run with a warning, but the supported maximum is
+   not raised until the release-gated profile, gateway, cancellation, and MCP
+   tests pass.
 
 ## Implementation plan
 
-### Phase 0: contract fixtures and lifecycle gate
+### Phase 0: contract spike — complete
 
-1. Confirm Hermes 0.23.1 and record its exact version output and artifact/ref.
-2. Capture successful, provider-error, cancellation, tool-use, and malformed
-   stream fixtures under `tests/fixtures/hermes/`.
-3. Verify the trust/MCP matrix.
-4. Verify the temporary-home runtime layout and gateway cleanup contract.
-5. Verify which credential files may change during a run.
-6. Write a short contract report recording commands, timings, filesystem
-   changes, descendant-process behavior, and the go/block decision for each
-   compatibility gate.
+1. Record the exact Hermes 0.23.1 artifact and real CLI behavior.
+2. Capture redacted success, tool-use, provider-error, timeout, cancellation,
+   concurrent-startup, and malformed-stream fixtures.
+3. Verify MCP filtering, named-profile isolation, concurrent gateways,
+   cancellation, cleanup, and credential non-mutation.
+4. Record the go/narrow/block result for every compatibility gate.
 
-The spike operates only on copied temporary configuration. It never executes
-against mutable source configuration. Fixtures and the report must redact
-tokens, credential contents, account identifiers, session IDs, and other
-user-specific values before they are written to the repository.
+Exit evidence: `investigations/hermes-p0-spike/README.md` and
+`tests/fixtures/hermes/`.
 
-Exit condition: one-shot execution can run concurrently with no approval prompt,
-no missing Bullpen tools, and no unbounded per-run process or disk growth.
+### Phase 1: shared run plumbing
 
-### Phase 1: core adapter
+1. Add `AgentRunContext` and the default `prepare_env_for_run()` implementation
+   to `AgentAdapter`.
+2. Add the default `make_line_formatter()` factory and move worker/Agent Chat
+   subprocess consumption to one formatter instance per run.
+3. Preserve the exact behavior of every existing adapter through default
+   implementations and regression tests.
+4. Add optional result metadata for `cancelled` and `retryable` without moving
+   provider-specific policy into `workers.py`.
 
-1. Add binary discovery, argv construction, provider/model parsing, and setup
-   errors.
-2. Add `AgentRunContext` and `prepare_env_for_run()`.
-3. Add temporary-home preparation and Bullpen-only YAML config. Add narrow
-   credential finalization only if Phase 0 proves it necessary.
-4. Add the pinned PyYAML dependency.
-5. Add per-run stream formatting and terminal result parsing.
-6. Add usage and optional retry/cancellation metadata.
-7. Register Hermes and add validation/default color entries.
+Exit condition: all existing adapter and worker/chat tests pass unchanged in
+behavior, including concurrent output formatting.
 
-Exit condition: a fake CLI and an installed Hermes CLI can complete trusted and
-untrusted worker runs with correct output, usage, and cleanup.
+### Phase 2: core Hermes adapter
 
-### Phase 2: Agent Chat and UI
+1. Add binary discovery, version gates, provider/model parsing, argv
+   construction, and actionable setup errors.
+2. Add pinned PyYAML and safe root-config parsing.
+3. Implement the standalone named-profile manager: permissions, ownership
+   marker, opaque credential copies, Bullpen-only MCP replacement, gateway
+   overrides, exact cleanup, and conservative stale-profile sweep.
+4. Add `hermes_mcp_config()` and the trusted/read/chat include lists.
+5. Implement per-run JSONL formatting, bounded tool summaries, terminal-result
+   parsing, missing-result failure, usage normalization, and exit `130`
+   cancellation.
+6. Register Hermes and add validation, manager status, usage extraction, and
+   the default color.
+7. Exercise all redacted fixtures and a fake executable covering success,
+   malformed output, no result, timeout, cancellation, gateway delay, and
+   profile cleanup.
+8. Run the installed Hermes smoke tests for trusted, untrusted, concurrent, and
+   cancellation paths.
 
-1. Add Hermes to worker and Agent Chat selectors.
-2. Add provider/model entry and free-text fallback.
-3. Add the local model suggestion service and picker events.
-4. Verify streaming, stop/cancel, conversation logging, and interactive Bullpen
-   tools in Agent Chat.
+Exit condition: trusted and untrusted workers complete through one adapter path
+with correct MCP capabilities, output, usage, timeout behavior, and no live
+profile gateway after cleanup.
 
-Exit condition: workers and Agent Chat share the same selection rules and both
-remain usable when no model cache exists.
+### Phase 3: Agent Chat and model selection
 
-### Phase 3: deployment and documentation
+1. Add Hermes to worker and Agent Chat selectors using the same
+   `provider:model` representation.
+2. Add provider/model fields, local suggestions, free-text fallback, and setup
+   guidance.
+3. Implement `server/hermes_models.py` and the bounded Socket.IO picker events.
+4. Verify Agent Chat streaming, interactive Bullpen tools, stop/cancel,
+   conversation logging, and empty/malformed model caches.
+5. Add UI and server tests for provider switching and saved worker edits.
 
-1. Build and measure the opt-in Docker target/image.
-2. Add the opt-in Microsandbox installation path.
-3. Run first-light tests in each supported environment.
-4. Document install, auth, provider/model selection, trust behavior, and
-   troubleshooting.
-5. Update README provider lists.
+Exit condition: workers and Agent Chat share selection semantics, Agent Chat
+has only `safe,bullpen` plus its interactive MCP profile, and custom values work
+without catalog state or network access.
 
-Exit condition: every environment advertised as Hermes-capable passes a real
-one-shot worker smoke test using the pinned version.
+### Phase 4: deployment, release gates, and documentation
+
+1. Build and measure the opt-in Docker target/image with a writable Hermes
+   profile root.
+2. Add the opt-in Microsandbox installation path and the same writable-root
+   contract.
+3. Run first-light profile, MCP, timeout, cancellation, and cleanup tests in
+   each advertised environment.
+4. Document installation, authentication, provider/model selection, profile
+   lifecycle, trust behavior, and troubleshooting.
+5. Update README provider lists and record the maximum verified Hermes version.
+
+Exit condition: every environment advertised as Hermes-capable passes the
+release-gated real one-shot suite using the pinned artifact.
 
 ## Testing
 
@@ -698,11 +768,13 @@ one-shot worker smoke test using the pinned version.
 - argv for trusted, untrusted, and chat runs;
 - YAML parsing, unknown-key preservation, and complete MCP replacement;
 - generated Bullpen MCP profiles;
-- temporary file permissions and cleanup after preparation failures;
-- credential non-sync behavior and, only if Phase 0 requires synchronization,
-  the selected file's lock/validation/compare-and-swap cases;
+- profile naming, ownership marker, permissions, exact cleanup, dead-PID
+  detection, and conservative stale-profile sweep;
+- root config preservation plus authoritative MCP and standalone-gateway
+  overrides;
+- credential copy and non-sync behavior;
 - stream delta buffering, tool formatting, truncation, and final flush;
-- result success, missing result, malformed JSON, `75`, `130`, and other
+- result success, missing result, malformed JSON, `130`, and other
   failures;
 - usage normalization;
 - local cache/config model parsing and bounded malformed inputs;
@@ -713,11 +785,11 @@ one-shot worker smoke test using the pinned version.
 The fake Hermes executable must exercise:
 
 - prompt delivery through stdin,
-- environment and temporary-home layout,
+- environment and named-profile layout,
 - MCP config contents,
 - concurrent formatter isolation,
 - timeout and cancellation,
-- observation of credential changes during a run,
+- gateway-idle delay and profile cleanup,
 - non-zero terminal results.
 
 ### Release-gated real-CLI tests
@@ -735,11 +807,11 @@ credentials are unavailable.
 - No run waits for user approval.
 - Focus view shows ordered assistant text and bounded tool activity.
 - The final answer and main-loop token usage are recorded once.
-- Exit `75` follows normal retry policy; cancellation is never retried.
+- Cancellation exit `130` is never retried; other failures use the existing
+  worker policy and text classifier.
 - Model selection works with local suggestions or free text and performs no
   network access.
-- Concurrent runs do not share formatter state. If credential synchronization
-  is required, it cannot overwrite a concurrently changed source file.
+- Concurrent runs do not share formatter or profile state.
 - A run leaves no unbounded per-run process, temporary directory, or copied
   runtime tree.
 - No Hermes secret appears in tickets, logs, workspace config, or model caches.

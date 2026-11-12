@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"<session-id>","timestamp":"<timestamp-ms>"}
+{not-json}
+{"type":"result","exit_code":1,"text":"<assistant-text>","error":"malformed stream fixture"}

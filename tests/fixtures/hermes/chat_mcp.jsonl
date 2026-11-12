@@ -1,0 +1,7 @@
+{"model":"qwen/qwen3.8-27b","session_id":"<session-id>","subtype":"init","timestamp":"<timestamp-ms>","type":"system"}
+{"input":{"queries":["bullpen list values"]},"name":"tool_search","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_use"}
+{"duration_ms":9,"is_error":false,"name":"tool_search","output":"<redacted-tool-output>","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_result"}
+{"input":{},"name":"mcp__bullpen__list_values","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_use"}
+{"duration_ms":13,"is_error":false,"name":"mcp__bullpen__list_values","output":"<redacted-tool-output>","timestamp":"<timestamp-ms>","tool_call_id":"<tool-call-id>","type":"tool_result"}
+{"text":"<assistant-text>","timestamp":"<timestamp-ms>","type":"text"}
+{"duration_ms":41044,"exit_code":0,"session_id":"<session-id>","text":"<assistant-text>","timestamp":"<timestamp-ms>","tokens":{"cache_read":0,"cache_write":0,"input":20453,"output":234,"total":20687},"type":"result"}
