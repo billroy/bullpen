@@ -343,7 +343,7 @@ def test_bullpen_tab_deletes_selected_worker_group_from_menu():
     assert "@worker-scope-action=\"handleWorkerScopeAction\"" in text
     assert "handleWorkerScopeAction(payload)" in text
     assert "this.$root.saveWorkersConfig({ slots, fields: { paused } });" in text
-    assert "this.$root.stopWorkerSlots(slots);" in text
+    assert "this.$root.stopWorkerSlots(running);" in text
     assert "this.$root.duplicateWorkers(slots);" in text
     assert "this.$root.exportWorkerGroup(slots);" in text
     assert "deleteWorkerFromMenu(slot, scope = 'item')" in text

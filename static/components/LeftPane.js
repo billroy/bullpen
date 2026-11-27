@@ -267,6 +267,7 @@ const LeftPane = {
           started_at: s.started_at,
           port: s.port,
           taskQueueLength: Array.isArray(s.task_queue) ? s.task_queue.length : 0,
+          stopHeld: !!s.stop_hold_task_id && Array.isArray(s.task_queue) && s.task_queue[0] === s.stop_hold_task_id,
         };
       });
     },
@@ -549,7 +550,7 @@ const LeftPane = {
       if (worker?.paused === true) return 'PAUSED';
       const workerState = this.workerState(worker);
       const state = workerState.toUpperCase();
-      if (workerState === 'idle' && worker?.activation === 'manual' && Number(worker?.taskQueueLength || 0) > 0) {
+      if (workerState === 'idle' && Number(worker?.taskQueueLength || 0) > 0 && (worker?.activation === 'manual' || worker?.stopHeld)) {
         return 'WAITING FOR RUN';
       }
       if (workerState === 'retrying') {
@@ -574,7 +575,7 @@ const LeftPane = {
     showWorkerStatus(worker) {
       if (worker?.paused === true) return true;
       if (this.workerState(worker) !== 'idle') return true;
-      return worker?.activation === 'manual' && Number(worker?.taskQueueLength || 0) > 0;
+      return (worker?.activation === 'manual' || worker?.stopHeld === true) && Number(worker?.taskQueueLength || 0) > 0;
     },
     workerNeedsElapsedTimer(worker) {
       const state = this.workerState(worker);

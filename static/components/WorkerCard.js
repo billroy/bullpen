@@ -159,7 +159,7 @@ const WorkerCard = {
             <div class="worker-menu-section-label">Connected Group: {{ connectedGroupCount }} Workers</div>
             <button class="worker-menu-item" @click="menuScoped('pause', 'connected-group')"><i class="menu-item-icon" data-lucide="pause" aria-hidden="true"></i><span class="menu-item-label">Pause Group</span></button>
             <button class="worker-menu-item" @click="menuScoped('unpause', 'connected-group')"><i class="menu-item-icon" data-lucide="play" aria-hidden="true"></i><span class="menu-item-label">Unpause Group</span></button>
-            <button class="worker-menu-item" @click="menuScoped('stop', 'connected-group')"><i class="menu-item-icon" data-lucide="square" aria-hidden="true"></i><span class="menu-item-label">Stop Running Workers</span></button>
+            <button v-if="groupRunningCount > 0" class="worker-menu-item" @click="menuScoped('stop', 'connected-group')"><i class="menu-item-icon" data-lucide="square" aria-hidden="true"></i><span class="menu-item-label">Stop Running Workers</span></button>
             <button class="worker-menu-item" @click="menuScoped('copy', 'connected-group')"><i class="menu-item-icon" data-lucide="clipboard" aria-hidden="true"></i><span class="menu-item-label">Copy Group</span></button>
             <button class="worker-menu-item" @click="menuScoped('duplicate', 'connected-group')"><i class="menu-item-icon" data-lucide="copy-plus" aria-hidden="true"></i><span class="menu-item-label">Duplicate Group</span></button>
             <button class="worker-menu-item" @click="menuScoped('export', 'connected-group')"><i class="menu-item-icon" data-lucide="download" aria-hidden="true"></i><span class="menu-item-label">Export Group</span></button>
@@ -172,7 +172,7 @@ const WorkerCard = {
             <div class="worker-menu-section-label">Selected Workers: {{ selectionCount }}</div>
             <button class="worker-menu-item" @click="menuScoped('pause', 'selection')"><i class="menu-item-icon" data-lucide="pause" aria-hidden="true"></i><span class="menu-item-label">Pause Selected</span></button>
             <button class="worker-menu-item" @click="menuScoped('unpause', 'selection')"><i class="menu-item-icon" data-lucide="play" aria-hidden="true"></i><span class="menu-item-label">Unpause Selected</span></button>
-            <button class="worker-menu-item" @click="menuScoped('stop', 'selection')"><i class="menu-item-icon" data-lucide="square" aria-hidden="true"></i><span class="menu-item-label">Stop Running Workers</span></button>
+            <button v-if="selectionRunningCount > 0" class="worker-menu-item" @click="menuScoped('stop', 'selection')"><i class="menu-item-icon" data-lucide="square" aria-hidden="true"></i><span class="menu-item-label">Stop Running Workers</span></button>
             <button class="worker-menu-item" @click="menuScoped('copy', 'selection')"><i class="menu-item-icon" data-lucide="clipboard" aria-hidden="true"></i><span class="menu-item-label">Copy Selected</span></button>
             <button class="worker-menu-item" @click="menuScoped('duplicate', 'selection')"><i class="menu-item-icon" data-lucide="copy-plus" aria-hidden="true"></i><span class="menu-item-label">Duplicate Selected</span></button>
             <button class="worker-menu-item" @click="menuScoped('export', 'selection')"><i class="menu-item-icon" data-lucide="download" aria-hidden="true"></i><span class="menu-item-label">Export Selected</span></button>
@@ -511,7 +511,17 @@ const WorkerCard = {
       return this.worker.paused === true;
     },
     isHeldQueue() {
-      return this.workerState === 'idle' && this.worker?.activation === 'manual' && this.taskQueueCount > 0;
+      if (this.workerState !== 'idle' || this.taskQueueCount <= 0) return false;
+      if (this.worker?.activation === 'manual') return true;
+      // A human Stop holds the stopped ticket until an explicit Run.
+      const queue = Array.isArray(this.worker?.task_queue) ? this.worker.task_queue : [];
+      return !!this.worker?.stop_hold_task_id && queue[0] === this.worker.stop_hold_task_id;
+    },
+    groupRunningCount() {
+      return Array.isArray(this.menuContext?.connectedGroupRunningSlots) ? this.menuContext.connectedGroupRunningSlots.length : 0;
+    },
+    selectionRunningCount() {
+      return Array.isArray(this.menuContext?.selectionRunningSlots) ? this.menuContext.selectionRunningSlots.length : 0;
     },
     automationPausedForWorker() {
       const paused = this.$root?.state?.config?.worker_automation_paused === true;

@@ -65,7 +65,7 @@ from server import formulas as formula_mod
 from server import formula_runtime
 from server.formula_help import formula_function_help, formula_help_index
 from server.layout_runtime import bump_layout_revision
-from server.workers import _terminate_proc
+from server.workers import _request_process_shutdown, _terminate_proc
 from server.transfer import TransferError, transfer_worker
 from server.locks import write_lock as _write_lock
 from server import mcp_auth
@@ -4326,19 +4326,31 @@ def register_events(socketio, app):
         ws_id, bp_dir = _resolve(data)
         if not _ensure_workspace_membership(ws_id):
             return
-        slot = data.get("slot")
+        slot = _occupied_worker_slot(bp_dir, data, "worker:start")
         if slot is None:
-            emit("error", {"message": "worker:start requires slot"})
             return
+        # An explicit Run releases a human Stop hold on the queue head.
+        worker_mod.clear_stop_hold(bp_dir, slot)
         worker_mod.start_worker(bp_dir, slot, socketio, ws_id)
+
+    def _occupied_worker_slot(bp_dir, data, event_name):
+        try:
+            slot = validate_slot(data or {}, max_slots=200)
+        except ValidationError as e:
+            emit("error", {"message": f"{event_name} {e}"})
+            return None
+        slots = _load_layout(bp_dir).get("slots", [])
+        if slot >= len(slots) or not slots[slot]:
+            emit("error", {"message": f"{event_name} requires an occupied slot"})
+            return None
+        return slot
 
     @socketio.on("worker:stop")
     @with_lock
     def on_worker_stop(data):
         ws_id, bp_dir = _resolve(data)
-        slot = data.get("slot")
+        slot = _occupied_worker_slot(bp_dir, data, "worker:stop")
         if slot is None:
-            emit("error", {"message": "worker:stop requires slot"})
             return
         worker_mod.stop_worker(bp_dir, slot, socketio, ws_id)
 
@@ -4352,8 +4364,18 @@ def register_events(socketio, app):
             if slot >= len(layout["slots"]) or not layout["slots"][slot]:
                 emit("error", {"message": "worker:stop_many requires occupied slots"})
                 return
+        service_slots = []
         for slot in slots:
+            if layout["slots"][slot].get("type") == "service":
+                service_slots.append(slot)
+                continue
+            # stop_worker ignores idle workers, so a group/selection Stop only
+            # touches the members that are actually running.
             worker_mod.stop_worker(bp_dir, slot, socketio, ws_id)
+        for slot in service_slots:
+            # Service stop can wait on stop_timeout_seconds; keep it off the
+            # shared write lock.
+            _after_commit(lambda slot=slot: service_worker_mod.stop_service(bp_dir, ws_id, slot, socketio))
 
     @socketio.on("notification:complete")
     @with_lock
@@ -5150,7 +5172,7 @@ def register_events(socketio, app):
                     def _watchdog():
                         if proc.poll() is None:
                             timed_out[0] = True
-                            _terminate_proc(proc)
+                            _request_process_shutdown(proc)
 
                     timer = threading.Timer(timeout_seconds, _watchdog)
                     timer.daemon = True
@@ -5504,22 +5526,20 @@ def register_events(socketio, app):
 
     @socketio.on("chat:stop")
     def on_chat_stop(data):
-        session_id = data.get("sessionId", "")
-        ws_id = data.get("workspaceId") if isinstance(data, dict) else None
-        if ws_id and not _ensure_workspace_membership(ws_id):
+        if not isinstance(data, dict):
             return
-        proc_key = _chat_key(ws_id, session_id) if ws_id else None
+        session_id = data.get("sessionId", "")
+        # Resolve exactly like chat:send so the key matches; never search
+        # other workspaces by session id.
+        ws_id, _bp_dir = _resolve(data)
+        if not _ensure_workspace_membership(ws_id):
+            return
         with _chat_proc_lock:
-            proc = _chat_processes.get(proc_key) if proc_key else next(
-                (p for (k_ws_id, k_session_id), p in _chat_processes.items()
-                 if k_session_id == session_id),
-                None,
-            )
+            proc = _chat_processes.get(_chat_key(ws_id, session_id))
         if proc and proc.poll() is None:
-            try:
-                _terminate_proc(proc)
-            except OSError:
-                pass
+            # SIGTERM, then SIGKILL if the agent ignores it; runs in the
+            # background so the handler returns immediately.
+            _request_process_shutdown(proc)
 
     app.config["drain_formula_trigger_outbox"] = _drain_formula_trigger_outbox
     for workspace in app.config["manager"].all_workspaces():

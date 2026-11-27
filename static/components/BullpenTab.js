@@ -2244,9 +2244,18 @@ const BullpenTab = {
         itemSlot: slot,
         connectedGroupSlots,
         selectionSlots,
+        connectedGroupRunningSlots: connectedGroupSlots.filter(s => this.isStoppableWorkerSlot(s)),
+        selectionRunningSlots: selectionSlots.filter(s => this.isStoppableWorkerSlot(s)),
         hasConnectedGroup: connectedGroupSlots.length > 1,
         hasSelection: selectionSlots.length > 1,
       };
+    },
+    isStoppableWorkerSlot(slotIndex) {
+      const worker = this.workerItemBySlot[slotIndex]?.worker;
+      if (!worker) return false;
+      const state = worker.service_state?.state || worker.state || 'idle';
+      if (worker.type === 'service') return ['starting', 'running', 'healthy', 'unhealthy'].includes(state);
+      return ['working', 'retrying'].includes(state);
     },
     slotsForMenuScope(slotIndex, scope) {
       const ctx = this.workerMenuContext(slotIndex);
@@ -2512,9 +2521,12 @@ const BullpenTab = {
         return;
       }
       if (action === 'stop') {
-        if (slots.length === 1) this.$root.stopWorkerSlot(slots[0]);
-        else this.$root.stopWorkerSlots(slots);
-        this.liveMessage = `Stop requested for ${slots.length} worker${slots.length === 1 ? '' : 's'}`;
+        // Only send running members; idle workers have nothing to stop.
+        const running = slots.filter(s => this.isStoppableWorkerSlot(s));
+        if (!running.length) return;
+        if (running.length === 1) this.$root.stopWorkerSlot(running[0]);
+        else this.$root.stopWorkerSlots(running);
+        this.liveMessage = `Stop requested for ${running.length} worker${running.length === 1 ? '' : 's'}`;
         return;
       }
       if (action === 'copy') {

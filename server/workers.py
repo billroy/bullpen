@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from dataclasses import dataclass
 
@@ -166,6 +167,9 @@ def _stop_proc_with_timeout(proc, *, graceful_timeout=5, force_timeout=5):
             return proc.poll() is not None
 
 
+# Worker layout field: task id a human stopped; auto-starts skip it until Run.
+STOP_HOLD_FIELD = "stop_hold_task_id"
+
 # Active subprocesses keyed by (workspace_id, slot_index)
 _processes = {}
 _process_lock = threading.Lock()
@@ -259,6 +263,83 @@ def _consume_cancelled_run(run_id):
             return False
         _cancelled_runs.remove(run_id)
         return True
+
+
+class RunCancelled(Exception):
+    """A human stopped or yanked this run before its subprocess launched."""
+
+
+def _run_is_cancelled(run_id):
+    """Non-consuming check for runs a human explicitly stopped/yanked."""
+    if not run_id:
+        return False
+    with _process_lock:
+        return run_id in _cancelled_runs
+
+
+def _new_run_id():
+    return f"{_timestamp_id()}-{uuid.uuid4().hex[:8]}"
+
+
+def _reserve_run(ws_id, slot_index, task_id):
+    """Track a run before its subprocess exists so Stop can cancel it.
+
+    Without this, a Stop that lands between `_commit_run_start` and the
+    subprocess launch finds nothing to cancel and the agent runs anyway.
+    """
+    run_id = _new_run_id()
+    with _process_lock:
+        _processes[(ws_id, slot_index)] = {
+            "proc": None,
+            "buffer": [],
+            "buffer_size": 0,
+            "task_id": task_id,
+            "run_id": run_id,
+            "pending_launch": True,
+        }
+    return run_id
+
+
+def _release_reserved_run(ws_id, slot_index, run_id):
+    """Drop a reservation for a run that will never launch."""
+    if not run_id:
+        return
+    with _process_lock:
+        entry = _processes.get((ws_id, slot_index))
+        if entry and entry.get("run_id") == run_id:
+            _processes.pop((ws_id, slot_index), None)
+        _cancelled_runs.discard(run_id)
+
+
+def _detach_slot_process_entry(ws_id, slot_index, *, task_id=None):
+    """Detach the run tracked for exactly this slot, never another slot's.
+
+    Checks the exact (ws_id, slot) key, then the legacy (None, slot) key used
+    when a run was registered without a workspace id.  When ``task_id`` is
+    given the entry must be running that task.
+    """
+    keys = [(ws_id, slot_index)]
+    if ws_id is not None:
+        keys.append((None, slot_index))
+    with _process_lock:
+        for key in keys:
+            entry = _processes.get(key)
+            if not entry:
+                continue
+            if task_id is not None and entry.get("task_id") != task_id:
+                continue
+            _processes.pop(key, None)
+            if entry.get("run_id"):
+                _cancelled_runs.add(entry["run_id"])
+            return entry
+    return None
+
+
+def _has_slot_process_entry(ws_id, slot_index):
+    with _process_lock:
+        if (ws_id, slot_index) in _processes:
+            return True
+        return ws_id is not None and (None, slot_index) in _processes
 
 
 def _ws_emit(socketio, event, payload, ws_id=None, *, bp_dir=None):
@@ -398,6 +479,11 @@ def worker_start_blocked(bp_dir, worker):
         return True, "worker missing"
     if worker.get("paused"):
         return True, "worker paused"
+    held_task_id = worker.get(STOP_HOLD_FIELD)
+    if held_task_id:
+        queue = worker.get("task_queue") or []
+        if queue and queue[0] == held_task_id:
+            return True, "stopped"
     if _worker_obeys_automation_pause(worker) and worker_automation_paused(bp_dir):
         return True, "automation paused"
     return False, None
@@ -861,12 +947,17 @@ def _begin_run(bp_dir, slot_index, *, trigger_kind="manual", trigger_label="manu
     return layout, worker, task, task_id
 
 
-def _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, worker_updates=None):
+def _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, worker_updates=None, *, reserve_run=False):
     """Transition a run to `working` / `in_progress` and emit updates.
 
     Called by type-specific runners after preflight succeeds and they are
     committed to launching a subprocess.
+
+    With ``reserve_run`` the run is tracked (without a process yet) under the
+    same lock that commits it, and ``(layout, worker, run_id)`` is returned so
+    the runner can honour a Stop that arrives before the subprocess launches.
     """
+    run_id = None
     with _write_lock:
         try:
             layout = _load_layout(bp_dir)
@@ -892,7 +983,10 @@ def _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, worker_updat
         worker["state"] = "working"
         worker["started_at"] = started_at
         worker["last_trigger_time"] = int(time.time())
+        worker.pop(STOP_HOLD_FIELD, None)
         _clear_worker_retry_state(worker)
+        if reserve_run:
+            run_id = _reserve_run(ws_id, slot_index, task_id)
         task_mod.update_task(bp_dir, task_id, {
             "status": "in_progress",
             ACTIVE_TASK_TIME_FIELD: started_at,
@@ -907,6 +1001,8 @@ def _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, worker_updat
     if socketio:
         _ws_emit(socketio, "task:updated", updated_task, ws_id)
         _ws_emit(socketio, "layout:updated", layout, ws_id, bp_dir=bp_dir)
+    if reserve_run:
+        return layout, worker, run_id
     return layout, worker
 
 
@@ -947,11 +1043,14 @@ def _run_ai_worker(bp_dir, slot_index, socketio, ws_id, expected_task_id=None):
         return
 
     model = normalize_model(worker.get("agent", "claude"), worker.get("model", "claude-sonnet-4-6"))
-    committed = _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, worker_updates={"model": model})
+    committed = _commit_run_start(
+        bp_dir, slot_index, task_id, socketio, ws_id,
+        worker_updates={"model": model}, reserve_run=True,
+    )
     if committed is None:
         drain_runnable_queues(bp_dir, socketio, ws_id)
         return
-    layout, worker = committed
+    layout, worker, run_id = committed
 
     prompt = _assemble_prompt(bp_dir, worker, task)
     workspace = os.path.dirname(bp_dir)  # workspace is parent of .bullpen
@@ -972,13 +1071,16 @@ def _run_ai_worker(bp_dir, slot_index, socketio, ws_id, expected_task_id=None):
                 ws_id=ws_id,
                 non_retryable=True,
                 max_retries_override=0,
+                run_id=run_id,
                 worktree_info=worktree_info,
             )
+            _release_reserved_run(ws_id, slot_index, run_id)
             return
 
     try:
         config = read_json(os.path.join(bp_dir, "config.json"))
     except FileNotFoundError:
+        _release_reserved_run(ws_id, slot_index, run_id)
         return
     timeout = worker.get(
         "timeout_seconds",
@@ -991,6 +1093,7 @@ def _run_ai_worker(bp_dir, slot_index, socketio, ws_id, expected_task_id=None):
     thread = threading.Thread(
         target=_run_agent,
         args=(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, agent_cwd, socketio, ws_id, worktree_info),
+        kwargs={"run_id": run_id},
         daemon=True,
     )
     thread.start()
@@ -1069,15 +1172,16 @@ def _run_shell_worker(bp_dir, slot_index, socketio=None, ws_id=None, expected_ta
         _on_agent_error(bp_dir, slot_index, task_id, str(exc), socketio, ws_id=ws_id, non_retryable=True)
         return
 
-    committed = _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id)
+    committed = _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, reserve_run=True)
     if committed is None:
         drain_runnable_queues(bp_dir, socketio, ws_id)
         return
-    layout, worker = committed
+    layout, worker, run_id = committed
 
     thread = threading.Thread(
         target=_run_shell,
         args=(bp_dir, slot_index, task_id, worker, prepared, socketio, ws_id),
+        kwargs={"run_id": run_id},
         daemon=True,
     )
     thread.start()
@@ -1690,54 +1794,112 @@ def _block_marker_run_failure(bp_dir, slot_index, task_id, error_msg, socketio=N
         }, ws_id)
 
 
-def stop_worker(bp_dir, slot_index, socketio=None, ws_id=None):
-    """Stop a working agent. Task goes back to Assigned."""
-    layout = _load_layout(bp_dir)
-    worker = layout["slots"][slot_index]
-    entry = None
-    cancel_payload = None
-    if worker:
-        pending_notification = worker.pop("pending_notification", None)
-        if isinstance(pending_notification, dict) and pending_notification.get("delivery_id"):
-            cancel_payload = {
-                "delivery_id": pending_notification.get("delivery_id"),
-                "slot": slot_index,
-                "task_id": pending_notification.get("task_id", ""),
-            }
-        _mark_worker_idle(worker)
-        queue = worker.get("task_queue", [])
-        if queue:
-            task_id = queue[0]
-            entry = _detach_process_entry(ws_id, slot_index, task_id=task_id)
-            if entry is None:
-                entry = _detach_process_entry(ws_id, task_id=task_id)
-            if entry is None:
-                entry = _detach_process_entry(None, slot_index, task_id=task_id)
-            if entry is None:
-                entry = _detach_process_entry(None, task_id=task_id)
-            _finalize_task_time(bp_dir, task_id)
-            task_mod.update_task(bp_dir, task_id, {
-                "status": "assigned",
-                ACTIVE_TASK_TIME_FIELD: "",
-            })
-            if socketio:
-                task = task_mod.read_task(bp_dir, task_id)
-                _ws_emit(socketio, "task:updated", task, ws_id)
-        else:
-            entry = _detach_process_entry(ws_id, slot_index)
-            if entry is None:
-                entry = _detach_process_entry(ws_id)
-            if entry is None:
-                entry = _detach_process_entry(None, slot_index)
-            if entry is None:
-                entry = _detach_process_entry(None)
+_STOPPABLE_WORKER_STATES = {"working", "retrying"}
 
-        _save_layout(bp_dir, layout)
-        if socketio:
-            if cancel_payload:
-                _ws_emit(socketio, "notification:cancel", cancel_payload, ws_id)
-            _ws_emit(socketio, "layout:updated", layout, ws_id, bp_dir=bp_dir)
+
+def _valid_slot_index(slots, slot_index):
+    return (
+        isinstance(slot_index, int)
+        and not isinstance(slot_index, bool)
+        and 0 <= slot_index < len(slots)
+    )
+
+
+def stop_worker(bp_dir, slot_index, socketio=None, ws_id=None, *, hold=True):
+    """Stop this slot's running agent. Task goes back to Assigned.
+
+    Only ever cancels the run tracked for this exact slot.  Service workers
+    are stopped through ``service_worker.stop_service``, never here.
+
+    With ``hold`` (the default for a human Stop) the stopped ticket is not
+    automatically restarted by queue draining; an explicit Run clears the
+    hold.  Stop The Line passes ``hold=False`` because it pauses automation
+    instead.
+
+    Returns True when the worker was stopped, False when there was nothing
+    to stop.
+    """
+    layout = _load_layout(bp_dir)
+    slots = layout.get("slots", [])
+    if not _valid_slot_index(slots, slot_index):
+        return False
+    worker = slots[slot_index]
+    if not worker or worker.get("type") == "service":
+        return False
+
+    pending_notification = worker.get("pending_notification")
+    has_pending_notification = isinstance(pending_notification, dict) and bool(pending_notification.get("delivery_id"))
+    if (
+        worker.get("state") not in _STOPPABLE_WORKER_STATES
+        and not has_pending_notification
+        and not _has_slot_process_entry(ws_id, slot_index)
+    ):
+        return False
+
+    cancel_payload = None
+    worker.pop("pending_notification", None)
+    if has_pending_notification:
+        cancel_payload = {
+            "delivery_id": pending_notification.get("delivery_id"),
+            "slot": slot_index,
+            "task_id": pending_notification.get("task_id", ""),
+        }
+    _mark_worker_idle(worker)
+
+    queue = worker.get("task_queue", [])
+    reset_task_ids = []
+    if queue:
+        task_id = queue[0]
+        entry = _detach_slot_process_entry(ws_id, slot_index, task_id=task_id)
+        if entry is None:
+            # This slot is running something other than its queue head.
+            entry = _detach_slot_process_entry(ws_id, slot_index)
+        reset_task_ids.append(task_id)
+        if hold:
+            worker[STOP_HOLD_FIELD] = task_id
+    else:
+        entry = _detach_slot_process_entry(ws_id, slot_index)
+        worker.pop(STOP_HOLD_FIELD, None)
+    if entry and entry.get("task_id") and entry.get("task_id") not in reset_task_ids:
+        reset_task_ids.append(entry["task_id"])
+
+    updated_tasks = []
+    for task_id in reset_task_ids:
+        task = task_mod.read_task(bp_dir, task_id)
+        if not task:
+            continue
+        if task_id != (queue[0] if queue else None) and task.get("status") != "in_progress":
+            continue
+        _finalize_task_time(bp_dir, task_id)
+        updated_tasks.append(task_mod.update_task(bp_dir, task_id, {
+            "status": "assigned",
+            ACTIVE_TASK_TIME_FIELD: "",
+        }))
+
+    _save_layout(bp_dir, layout)
+    if socketio:
+        for task in updated_tasks:
+            if task:
+                _ws_emit(socketio, "task:updated", task, ws_id)
+        if cancel_payload:
+            _ws_emit(socketio, "notification:cancel", cancel_payload, ws_id)
+        _ws_emit(socketio, "layout:updated", layout, ws_id, bp_dir=bp_dir)
     _request_process_shutdown_and_cleanup(bp_dir, entry)
+    return True
+
+
+def clear_stop_hold(bp_dir, slot_index):
+    """Release a human Stop hold so the worker can run its queue again."""
+    layout = _load_layout(bp_dir)
+    slots = layout.get("slots", [])
+    if not _valid_slot_index(slots, slot_index):
+        return False
+    worker = slots[slot_index]
+    if not worker or STOP_HOLD_FIELD not in worker:
+        return False
+    worker.pop(STOP_HOLD_FIELD, None)
+    _save_layout(bp_dir, layout)
+    return True
 
 
 def stop_line_workers(bp_dir, socketio=None, ws_id=None):
@@ -1750,10 +1912,10 @@ def stop_line_workers(bp_dir, socketio=None, ws_id=None):
     for slot_index, worker in enumerate(layout.get("slots", [])):
         if not worker or not _worker_obeys_automation_pause(worker):
             continue
-        if worker.get("state") not in {"working", "retrying"}:
+        if worker.get("state") not in _STOPPABLE_WORKER_STATES:
             continue
-        stop_worker(bp_dir, slot_index, socketio, ws_id)
-        stopped += 1
+        if stop_worker(bp_dir, slot_index, socketio, ws_id, hold=False):
+            stopped += 1
     return stopped
 
 
@@ -2041,6 +2203,7 @@ class SubprocessRunner:
         line_formatter=None,
         line_observer=None,
         worktree_info=None,
+        run_id=None,
     ):
         self.bp_dir = bp_dir
         self.slot_index = slot_index
@@ -2056,10 +2219,20 @@ class SubprocessRunner:
         self.line_observer = line_observer
         self.worktree_info = worktree_info or {}
         self.timed_out = False
-        self.run_id = None
+        self.run_id = run_id
         self.proc = None
 
     def run(self):
+        """Launch and stream the subprocess.
+
+        Raises RunCancelled when a human stopped the run before launch (or in
+        the instant between launch and registration); the process, if any,
+        has already been terminated.
+        """
+        if not self.run_id:
+            self.run_id = _new_run_id()
+        if _run_is_cancelled(self.run_id):
+            raise RunCancelled()
         popen_kwargs = {}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -2078,7 +2251,6 @@ class SubprocessRunner:
             **popen_kwargs,
         )
         self.proc = proc
-        self.run_id = _timestamp_id()
 
         entry = {
             "proc": proc,
@@ -2091,7 +2263,14 @@ class SubprocessRunner:
             "branch_name": self.worktree_info.get("branch_name"),
         }
         with _process_lock:
-            _processes[(self.ws_id, self.slot_index)] = entry
+            cancelled = self.run_id in _cancelled_runs
+            if not cancelled:
+                _processes[(self.ws_id, self.slot_index)] = entry
+        if cancelled:
+            # Stop arrived after the reservation was detached but before this
+            # process was tracked: nobody else will kill it.
+            _stop_proc_with_timeout(proc)
+            raise RunCancelled()
 
         try:
             if self.stdin_text is not None:
@@ -2251,7 +2430,7 @@ class SubprocessRunner:
         )
 
 
-def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio, ws_id=None):
+def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio, ws_id=None, run_id=None):
     started = time.time()
     runner = None
     try:
@@ -2268,6 +2447,7 @@ def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio,
             socketio=socketio,
             ws_id=ws_id,
             line_formatter=lambda line: line.rstrip("\n"),
+            run_id=run_id,
         )
         if prelude and socketio:
             _ws_emit(socketio, "worker:output", {"slot": slot_index, "lines": prelude.splitlines()}, ws_id)
@@ -2342,6 +2522,8 @@ def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio,
                 non_retryable=False,
                 run_id=runner.run_id,
             )
+    except RunCancelled:
+        _consume_cancelled_run(runner.run_id if runner else run_id)
     except Exception as exc:
         _on_agent_error(
             bp_dir,
@@ -2350,7 +2532,7 @@ def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio,
             str(exc),
             socketio,
             ws_id=ws_id,
-            run_id=runner.run_id if runner else None,
+            run_id=runner.run_id if runner else run_id,
         )
     finally:
         if prepared.body_file:
@@ -2358,9 +2540,10 @@ def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio,
                 os.unlink(prepared.body_file)
             except OSError:
                 pass
+        own_run_id = runner.run_id if runner else run_id
         with _process_lock:
             entry = _processes.get((ws_id, slot_index))
-            if entry and entry.get("run_id") == (runner.run_id if runner else None):
+            if own_run_id and entry and entry.get("run_id") == own_run_id:
                 _processes.pop((ws_id, slot_index), None)
 
 
@@ -2959,7 +3142,7 @@ def _apply_forced_provider_failure(result, error_message):
     }
 
 
-def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, workspace, socketio, ws_id=None, worktree_info=None):
+def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, workspace, socketio, ws_id=None, worktree_info=None, run_id=None):
     """Run agent subprocess with streaming stdout and handle completion."""
     runner = None
     env = None
@@ -3055,6 +3238,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 line_formatter=adapter.format_stream_line,
                 line_observer=_observe_agent_line,
                 worktree_info=worktree_info,
+                run_id=run_id,
             )
             completed = runner.run()
         except FileNotFoundError:
@@ -3067,7 +3251,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 ws_id=ws_id,
                 non_retryable=True,
                 max_retries_override=0,
-                run_id=runner.run_id if runner else None,
+                run_id=runner.run_id if runner else run_id,
                 worktree_info=worktree_info,
             )
             return
@@ -3082,7 +3266,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 "Agent timed out",
                 socketio,
                 ws_id=ws_id,
-                run_id=runner.run_id if runner else None,
+                run_id=runner.run_id if runner else run_id,
                 worktree_info=worktree_info,
             )
             return
@@ -3110,7 +3294,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 workspace,
                 ws_id,
                 result.get("usage", {}),
-                run_id=runner.run_id if runner else None,
+                run_id=runner.run_id if runner else run_id,
                 worktree_info=worktree_info,
             )
         else:
@@ -3125,10 +3309,19 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 output_text,
                 ws_id,
                 non_retryable=is_non_retryable_provider_error(adapter.name, error_text, output_text, stderr),
-                run_id=runner.run_id if runner else None,
+                run_id=runner.run_id if runner else run_id,
                 worktree_info=worktree_info,
             )
 
+    except RunCancelled:
+        # Stopped before launch: the Stop handler had no process or worktree
+        # details to clean up, so this run does it.
+        _consume_cancelled_run(runner.run_id if runner else run_id)
+        if worktree_info:
+            try:
+                _cleanup_run_worktree(bp_dir, task_id, worktree_info)
+            except Exception:
+                logging.exception("worktree cleanup after cancelled start failed for %s", task_id)
     except Exception as e:
         _on_agent_error(
             bp_dir,
@@ -3137,7 +3330,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             str(e),
             socketio,
             ws_id=ws_id,
-            run_id=runner.run_id if runner else None,
+            run_id=runner.run_id if runner else run_id,
             worktree_info=worktree_info,
         )
     finally:
@@ -3147,9 +3340,10 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             except Exception:
                 logging.exception("adapter.finalize_env failed for %s", adapter.name)
             shutil.rmtree(env_cleanup_path, ignore_errors=True)
+        own_run_id = runner.run_id if runner else run_id
         with _process_lock:
             entry = _processes.get((ws_id, slot_index))
-            if entry and entry.get("run_id") == (runner.run_id if runner else None):
+            if own_run_id and entry and entry.get("run_id") == own_run_id:
                 _processes.pop((ws_id, slot_index), None)
         # Clean up temp MCP config file if one was generated
         for i, arg in enumerate(argv):

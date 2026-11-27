@@ -1241,7 +1241,8 @@ class TestStartWorker:
         start_worker(bp_dir, worker_slot, None, ws_id)
         # Give the agent subprocess time to start and register itself.
         deadline = time.time() + 3.0
-        while time.time() < deadline and (ws_id, worker_slot) not in _processes:
+        # A run is reserved (proc=None) before its subprocess launches.
+        while time.time() < deadline and not (_processes.get((ws_id, worker_slot)) or {}).get("proc"):
             time.sleep(0.05)
 
         assert (ws_id, worker_slot) in _processes, "process not registered under real ws_id"
