@@ -31,6 +31,22 @@ The prepare phase may take time and use network/package managers. The run phase 
 
 No registry is required. The prepared base must live on the local machine.
 
+## Upgrading from 0.7
+
+Stop old Bullpen sandboxes before making a consistent backup of the
+Microsandbox runtime home (`MSB_HOME`, default `~/.microsandbox`), the
+Bullpen sandbox home, and important workspace data. Upgrade SDK and CLI
+clients sharing that catalog together. A running VM keeps the runtime it
+booted with until restarted.
+
+Install the pinned host SDK and build the `bullpen-microsandbox-0.8`
+base with `python3 deploy-sandbox.py --prepare-base`. Existing Manager
+profiles keep their saved base selection. Select the new base before
+replacing an existing deployment. The default build leaves the older base
+history in place. To roll back the runtime, restore the backed-up catalog
+with its matching 0.7 clients and runtime. An upgraded catalog may be
+incompatible with older clients.
+
 ## Commands
 
 Provide one primary script:
@@ -83,7 +99,7 @@ Preferred behavior:
 - Do not require Docker to be installed. The prepare script should use Microsandbox's image/rootfs/snapshot capabilities directly. If the chosen Microsandbox primitive cannot consume `node:22-bookworm` without Docker, pick the nearest Microsandbox-native equivalent rather than adding Docker as a host dependency.
 - If `node:22-bookworm` does not work cleanly with Microsandbox on Apple Silicon, fall back to `python:3.12-bookworm` and add only the missing Node/npm/GitHub CLI pieces during prepare.
 - Do not use bare `debian` for the prepared Bullpen base except as a diagnostic fallback.
-- Store the prepared result as the grouped snapshot `bullpen-microsandbox-0.7:bullpen-microsandbox-0.7` so it can coexist with bases from older runtime generations.
+- Store the prepared result as the head of the local snapshot history `bullpen-microsandbox-0.8`, with initial checkpoint `bullpen-microsandbox-0.8`. An explicit `group:member` still selects a specific checkpoint.
 - Verify all installed CLIs before declaring success:
 
 ```bash
@@ -115,7 +131,7 @@ Options:
 --app-port PORT              Host and guest client app port. Default: 3000
 --admin-user USER            Bullpen admin user. Default: admin
 --admin-password PASSWORD    Bullpen admin password. If omitted, prompt securely.
---base NAME                  Prepared Microsandbox base. Default: bullpen-microsandbox-0.7
+--base NAME                  Prepared Microsandbox base. Default: bullpen-microsandbox-0.8
 --source-image IMAGE         OCI image for base preparation. Default: node:22-bookworm
 --source-dir PATH            Bullpen source checkout for base preparation
 --prepare-base               Prepare the reusable base and exit
@@ -143,7 +159,7 @@ If `--admin-password` is omitted, prompt once and confirm it. No other option sh
 - Bullpen port: `8080`
 - Client app port: `3000`
 - Admin user: `admin`
-- Prepared base group/member: `bullpen-microsandbox-0.7:bullpen-microsandbox-0.7`
+- Prepared base group/member: `bullpen-microsandbox-0.8:bullpen-microsandbox-0.8`
 - Sandbox home: `~/.bullpen/microsandbox-home`
 - Host process `RLIMIT_NOFILE` target: `12000`
 - Guest `bullpen` user `RLIMIT_NOFILE`: `65536`
@@ -160,7 +176,7 @@ user explicitly chooses the host directory that will be visible as
 Validate before creating or replacing the sandbox:
 
 - Python is 3.10+
-- The pinned `microsandbox==0.7.5` package is importable; otherwise print `python3 -m pip install -r requirements.txt`
+- The pinned host SDK is `microsandbox==0.8.3`, installed with `python3 -m pip install -r requirements-microsandbox.txt`. The SDK and selected runtime must match. Bullpen uses an explicit local context for deployment and base management.
 - The selected `msb` launcher patch version matches the Python SDK; use the bundled launcher when an unconfigured home install has drifted
 - Microsandbox runtime is installed; install it through the SDK when missing
 - Host is supported by Microsandbox: Apple Silicon macOS or Linux with KVM

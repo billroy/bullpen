@@ -48,9 +48,10 @@ BULLPEN_PORT_DEFAULT = 8080
 APP_PORT_DEFAULT = 3000
 ADMIN_USER_DEFAULT = "admin"
 SANDBOX_NAME_DEFAULT = "bullpen"
-BASE_DEFAULT = "bullpen-microsandbox-0.7"
+BASE_DEFAULT = "bullpen-microsandbox-0.8"
 SOURCE_IMAGE_DEFAULT = "node:22-bookworm"
-MICROSANDBOX_MIN_VERSION = "0.7.5"
+MICROSANDBOX_VERSION = "0.8.3"
+MICROSANDBOX_INSTALL_COMMAND = "python3 -m pip install -r requirements-microsandbox.txt"
 MANAGED_SOURCE_DIR_DEFAULT = Path.home() / ".bullpen" / "microsandbox-source" / "bullpen"
 VCPUS_DEFAULT = 4
 MEMORY_MIB_DEFAULT = 4096
@@ -142,13 +143,12 @@ def validate_microsandbox_version(version: str) -> None:
     if not version:
         raise DeployError(
             "Could not determine the installed microsandbox package version. "
-            "Install the pinned runtime with: python3 -m pip install -r requirements.txt"
+            f"Install the pinned SDK with: {MICROSANDBOX_INSTALL_COMMAND}"
         )
-    if comparable_version(version) < comparable_version(MICROSANDBOX_MIN_VERSION):
+    if version != MICROSANDBOX_VERSION:
         raise DeployError(
-            f"Bullpen requires microsandbox >= {MICROSANDBOX_MIN_VERSION} because its runtime adapter "
-            "uses grouped snapshots, restore-based startup, and later published-port fixes. "
-            f"Installed version: {version}. Upgrade with: python3 -m pip install -r requirements.txt"
+            f"Bullpen requires microsandbox=={MICROSANDBOX_VERSION}. "
+            f"Installed version: {version}. Install with: {MICROSANDBOX_INSTALL_COMMAND}"
         )
 
 
@@ -212,7 +212,7 @@ def configure_matching_microsandbox_runtime(module: Any, sdk_version: str) -> No
     override_hint = (
         " Remove or correct MSB_PATH, MSB_LIBKRUNFW_PATH, and MSB_HOME."
         if explicit_override
-        else " Reinstall the pinned Python package from requirements.txt."
+        else f" Reinstall the pinned Python package with: {MICROSANDBOX_INSTALL_COMMAND}."
     )
     raise DeployError(
         "Microsandbox SDK/runtime version mismatch: "
@@ -228,20 +228,16 @@ class MicrosandboxRuntime:
             self.module = importlib.import_module("microsandbox")
         except ImportError as exc:
             raise DeployError(
-                "The microsandbox Python package is required. Install it with: "
-                "python3 -m pip install -r requirements.txt"
+                f"The microsandbox Python package is required. Install it with: {MICROSANDBOX_INSTALL_COMMAND}"
             ) from exc
 
-        sdk_version = microsandbox_distribution_version(self.module)
-        validate_microsandbox_version(sdk_version)
-        configure_matching_microsandbox_runtime(self.module, sdk_version)
+        self.sdk_version = microsandbox_distribution_version(self.module)
+        validate_microsandbox_version(self.sdk_version)
 
         try:
-            self.Sandbox = getattr(self.module, "Sandbox")
-            self.Snapshot = getattr(self.module, "Snapshot")
             self.Volume = getattr(self.module, "Volume")
             self.Network = getattr(self.module, "Network")
-            self.Image = getattr(self.module, "Image", None)
+            self.Image = self.module.Image
             self.AttachOptions = getattr(self.module, "AttachOptions", None)
             self.ExecOptions = getattr(self.module, "ExecOptions", None)
             self.Stdin = getattr(self.module, "Stdin", None)
@@ -252,64 +248,37 @@ class MicrosandboxRuntime:
             raise DeployError("The installed microsandbox package is missing the expected SDK API.") from exc
 
     async def ensure_installed(self) -> None:
-        is_installed = getattr(self.module, "is_installed", None)
-        install = getattr(self.module, "install", None)
-        if not callable(is_installed):
-            return
-
-        installed = is_installed()
-        if inspect.isawaitable(installed):
-            installed = await installed
-        if installed:
-            return
-        if not callable(install):
-            raise DeployError("Microsandbox runtime is not installed and this SDK cannot install it.")
-        result = install()
-        if inspect.isawaitable(result):
-            await result
+        try:
+            if not self.module.is_runtime_installed():
+                await self.module.install_runtime(
+                    options=self.module.InstallOptions(version=self.sdk_version)
+                )
+            configure_matching_microsandbox_runtime(self.module, self.sdk_version)
+            self.context = self.module.LocalContext()
+        except DeployError:
+            raise
+        except Exception as exc:
+            raise DeployError(f"Could not initialize the local Microsandbox runtime: {exc}") from exc
 
     async def exists(self, name: str) -> bool:
-        get = getattr(self.Sandbox, "get", None)
-        if not callable(get):
-            return False
-        try:
-            result = get(name)
-            if inspect.isawaitable(result):
-                await result
-            return True
-        except Exception:
-            return False
+        return await self.get(name) is not None
 
     async def get(self, name: str) -> Any | None:
-        get = getattr(self.Sandbox, "get", None)
-        if not callable(get):
-            return None
         try:
-            result = get(name)
-            if inspect.isawaitable(result):
-                result = await result
-            return result
-        except Exception:
+            return await self.context.sandboxes.get(name)
+        except self.module.SandboxNotFoundError:
             return None
 
     async def stop(self, name: str) -> None:
         sandbox = await self.get(name)
-        if sandbox is None:
-            return
-        stop = getattr(sandbox, "stop", None)
-        if not callable(stop):
-            return
-        result = stop()
-        if inspect.isawaitable(result):
-            await result
+        if sandbox is not None:
+            await sandbox.stop()
 
     async def remove(self, name: str) -> None:
-        remove = getattr(self.Sandbox, "remove", None)
-        if not callable(remove):
-            return
-        result = remove(name)
-        if inspect.isawaitable(result):
-            await result
+        try:
+            await self.context.sandboxes.remove(name)
+        except self.module.SandboxNotFoundError:
+            pass
 
     async def create(self, config: DeployConfig, *, expose_ports: bool = True) -> Any:
         prepared_base = await self.prepared_base_snapshot(config.base)
@@ -317,10 +286,13 @@ class MicrosandboxRuntime:
             config.sandbox_home.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise DeployError(f"Cannot create Microsandbox home directory {config.sandbox_home}: {exc}") from exc
+        # The VM boots as root, but Bullpen runs with the host user's IDs.
+        # Set the guest fallback owner without changing host permissions.
+        owner = {"uid": os.getuid(), "gid": os.getgid()}
         volumes = {
-            "/app": self.Volume.bind(str(config.bullpen_source), readonly=True),
-            container_workspace_path(config): self.Volume.bind(str(config.workspace)),
-            "/home/bullpen": self.Volume.bind(str(config.sandbox_home)),
+            "/app": self.Volume.bind(str(config.bullpen_source), readonly=True, **owner),
+            container_workspace_path(config): self.Volume.bind(str(config.workspace), **owner),
+            "/home/bullpen": self.Volume.bind(str(config.sandbox_home), **owner),
         }
         ensure_host_nofile(config.host_nofile)
         network = self.Network.allow_all()
@@ -329,7 +301,7 @@ class MicrosandboxRuntime:
             config.bullpen_port: config.bullpen_port,
             config.app_port: config.app_port,
         } if expose_ports else {}
-        result = self.Sandbox.restore(
+        return await self.context.sandboxes.restore(
             prepared_base,
             name=config.sandbox_name,
             cpus=config.vcpus,
@@ -340,56 +312,31 @@ class MicrosandboxRuntime:
             max_tcp_connections=max_connections,
             max_udp_connections=max_connections,
         )
-        if inspect.isawaitable(result):
-            return await result
-        return result
 
     async def status(self, name: str) -> str | None:
-        get = getattr(self.Sandbox, "get", None)
-        if not callable(get):
-            return None
-        result = get(name)
-        if inspect.isawaitable(result):
-            result = await result
-        status = getattr(result, "status", None)
-        if callable(status):
-            status = status()
-            if inspect.isawaitable(status):
-                status = await status
-        if status is None:
-            return None
-        return str(status)
-
-    async def connect(self, name: str) -> Any:
         sandbox = await self.get(name)
-        if sandbox is None:
-            raise DeployError(f"Microsandbox '{name}' was not found.")
-        connect = getattr(sandbox, "connect", None)
-        if callable(connect):
-            result = connect()
-            if inspect.isawaitable(result):
-                result = await result
-            return result
-        return sandbox
+        return str(await sandbox.status()) if sandbox is not None else None
+
+    async def get_snapshot_history(self, group: str) -> Any | None:
+        # In 0.8.3, get() can report a generic I/O error for a missing history.
+        # Listing distinguishes absence from failures opening the store.
+        histories = await self.context.snapshots.list()
+        return next((history for history in histories if history.name == group), None)
 
     async def get_prepared_base(self, base: str) -> Any | None:
-        get = getattr(self.Snapshot, "get", None)
-        if callable(get):
+        group, separator, _ = base.partition(":")
+        history = await self.get_snapshot_history(group)
+        if history is None:
+            return None
+        if separator:
             try:
-                result = get(self.prepared_base_snapshot_name(base))
-                if inspect.isawaitable(result):
-                    result = await result
-                return result
-            except Exception:
-                pass
-        return None
+                return await self.context.checkpoints.get(base)
+            except FileNotFoundError:
+                return None
+        return await history.head()
 
     async def prepared_base_exists(self, base: str) -> bool:
         return await self.get_prepared_base(base) is not None
-
-    @staticmethod
-    def prepared_base_snapshot_name(base: str) -> str:
-        return base if ":" in base else f"{base}:{base}"
 
     async def prepared_base_snapshot(self, base: str) -> Any:
         snapshot = await self.get_prepared_base(base)
@@ -401,61 +348,59 @@ class MicrosandboxRuntime:
         return snapshot
 
     async def create_prepare_sandbox(self, name: str, source_image: str, source: Path) -> Any:
-        if self.Image is None or not hasattr(self.Image, "oci"):
-            raise DeployError("The installed microsandbox package does not expose Image.oci().")
-        result = self.Sandbox.create(
+        return await self.context.sandboxes.create(
             name,
             image=self.Image.oci(source_image),
             replace=True,
             volumes={"/app": self.Volume.bind(str(source), readonly=True)},
             network=self.Network.allow_all(),
         )
-        if inspect.isawaitable(result):
-            result = await result
-        return result
 
-    async def create_base_validation_sandbox(self, name: str, base: str, config: DeployConfig) -> Any:
+    async def create_base_validation_sandbox(
+        self, name: str, base: str, config: DeployConfig, source: Path
+    ) -> Any:
         prepared_base = await self.prepared_base_snapshot(base)
         await self.stop(name)
-        try:
-            await self.remove(name)
-        except Exception:
-            pass
+        await self.remove(name)
         ensure_host_nofile(config.host_nofile)
         network = self.Network.allow_all()
         max_connections = validate_network_max_connections(config.network_max_connections)
-        result = self.Sandbox.restore(
+        return await self.context.sandboxes.restore(
             prepared_base,
             name=name,
             cpus=1,
             memory=1024,
             ports={},
+            volumes={"/app": self.Volume.bind(str(source), readonly=True)},
             network_policy=network.policy,
             max_tcp_connections=max_connections,
             max_udp_connections=max_connections,
         )
-        if inspect.isawaitable(result):
-            return await result
-        return result
 
     async def create_snapshot(self, sandbox_name: str, base: str) -> None:
-        snapshot_name = self.prepared_base_snapshot_name(base)
-        remove = getattr(self.Snapshot, "remove", None)
-        if callable(remove):
-            try:
-                result = remove(snapshot_name, force=True)
-                if inspect.isawaitable(result):
-                    await result
-            except Exception:
-                pass
-        result = self.Snapshot.create(
-            base,
-            from_sandbox=sandbox_name,
-            group=base,
-            labels={"app": "bullpen", "kind": "microsandbox-base"},
-        )
-        if inspect.isawaitable(result):
-            await result
+        group, _, member = base.partition(":")
+        member = member or group
+        labels = {"app": "bullpen", "kind": "microsandbox-base"}
+        sandbox = await self.context.sandboxes.get(sandbox_name)
+        history = await self.get_snapshot_history(group)
+
+        if history is not None:
+            members = await history.checkpoints()
+            # Prepared bases use a dedicated history. Preserve unrelated members in a custom history.
+            if not members or (len(members) == 1 and members[0].name == member):
+                await history.remove()
+            else:
+                for checkpoint in members:
+                    if checkpoint.name == member:
+                        await checkpoint.remove()
+                        break
+                checkpoint = await self.context.checkpoints.create(
+                    member, from_sandbox=sandbox_name, group=group, labels=labels
+                )
+                await history.set_head(checkpoint.id)
+                return
+
+        await sandbox.snapshot(group, initial_checkpoint=member, labels=labels)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1249,17 +1194,11 @@ async def attach_as_bullpen(
 
 async def get_running_sandbox(runtime: MicrosandboxRuntime, config: DeployConfig) -> Any:
     sandbox = await runtime.get(config.sandbox_name)
-    if sandbox is None:
+    if sandbox is None or str(await sandbox.status()).lower() != "running":
         raise DeployError(
             f"Microsandbox '{config.sandbox_name}' is not running. Deploy Bullpen first:\n"
             "  python3 deploy-sandbox.py --replace"
         )
-    connect = getattr(sandbox, "connect", None)
-    if callable(connect):
-        connected = connect()
-        if inspect.isawaitable(connected):
-            connected = await connected
-        return connected
     return sandbox
 
 
@@ -1388,7 +1327,8 @@ async def stage_static_assets(sandbox: Any, config: DeployConfig) -> None:
         "set -e; "
         'rm -rf "$BULLPEN_STATIC_ROOT"; '
         'mkdir -p "$BULLPEN_STATIC_ROOT"; '
-        'cp -a /app/static/. "$BULLPEN_STATIC_ROOT"/; '
+        # The read-only virtiofs mount can deny reads of host ACLs and xattrs.
+        'cp -RP /app/static/. "$BULLPEN_STATIC_ROOT"/; '
         'chown -R bullpen:"$(id -gn bullpen)" "$BULLPEN_STATIC_ROOT"; '
         'su -s /bin/bash bullpen -c "test -r \\"$BULLPEN_STATIC_ROOT/index.html\\" && test -r \\"$BULLPEN_STATIC_ROOT/style.css\\""'
     )
@@ -2061,9 +2001,11 @@ codex --version
 '''
 
 
-async def validate_prepared_base_snapshot(runtime: MicrosandboxRuntime, config: DeployConfig) -> None:
-    validate_name = f"{config.base}-v"
-    sandbox = await runtime.create_base_validation_sandbox(validate_name, config.base, config)
+async def validate_prepared_base_snapshot(
+    runtime: MicrosandboxRuntime, config: DeployConfig, source: Path
+) -> None:
+    validate_name = f"{config.base.replace(':', '-')}-v"
+    sandbox = await runtime.create_base_validation_sandbox(validate_name, config.base, config, source)
     try:
         await run_logged_sandbox_shell(
             sandbox,
@@ -2080,7 +2022,7 @@ async def validate_prepared_base_snapshot(runtime: MicrosandboxRuntime, config: 
 
 async def prepare_base(runtime: MicrosandboxRuntime, config: DeployConfig, *, force: bool = True) -> None:
     source = resolve_prepare_source(config)
-    prepare_name = f"{config.base}-prepare"
+    prepare_name = f"{config.base.replace(':', '-')}-prepare"
     if force:
         await runtime.stop(prepare_name)
         try:
@@ -2161,7 +2103,7 @@ PY
         await stop_prepare_sandbox(sandbox)
         log_step(f"Creating local snapshot {config.base}")
         await runtime.create_snapshot(prepare_name, config.base)
-        await validate_prepared_base_snapshot(runtime, config)
+        await validate_prepared_base_snapshot(runtime, config, source)
         print(f"Prepared Microsandbox base: {config.base}")
     finally:
         try:

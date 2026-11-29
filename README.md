@@ -487,8 +487,12 @@ read-only Bullpen source checkout.
 Install Bullpen's pinned Microsandbox SDK on the host first:
 
 ```bash
-python3 -m pip install -r requirements.txt
+python3 -m pip install -r requirements-microsandbox.txt
 ```
+
+The host SDK and runtime must both be 0.8.3. If upgrading an existing
+Microsandbox installation, back up its runtime catalog and important data
+before switching versions. See [Microsandbox upgrade notes](docs/microsandbox.md#upgrading-from-07).
 
 Microsandbox deploy uses one Python entrypoint. On first run, the script creates
 the reusable local base snapshot if it is missing, then starts Bullpen for the
@@ -520,7 +524,7 @@ Claude, Codex, OpenCode, and GitHub login flows run inside the VM as the
 | `--app-port PORT` | `3000` | Host and guest app preview port exposed for project commands |
 | `--admin-user USER` | `admin` | Bullpen login user to bootstrap inside the sandbox |
 | `--admin-password PASSWORD` | prompt | Bullpen login password; prompted and confirmed when omitted |
-| `--base NAME` | `bullpen-microsandbox-0.7` | Prepared Microsandbox base snapshot group |
+| `--base NAME` | `bullpen-microsandbox-0.8` | Snapshot history head or an explicit `group:member` checkpoint |
 | `--source-image IMAGE` | `node:22-bookworm` | OCI source image used when preparing the base |
 | `--prepare-base` | off | Prepare the reusable base and exit |
 | `--rebuild-base` | off | Rebuild the reusable base before continuing |

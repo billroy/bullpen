@@ -153,6 +153,12 @@ def test_deploy_sprite_checks_existing_sprite_without_parsing_list_output():
     assert 'sprite list 2>/dev/null | grep' not in text
 
 
+def test_deploy_sprite_uses_application_requirements_without_microsandbox():
+    assert "pip install -q -r requirements.txt" in _read("deploy-sprite.sh")
+    assert "microsandbox" not in _read("requirements.txt")
+    assert _read("requirements-microsandbox.txt").strip() == "microsandbox==0.8.3"
+
+
 def test_docker_compose_hides_unavailable_projects_in_container():
     text = _read("docker-compose.yml")
     assert 'BULLPEN_HIDE_UNAVAILABLE_PROJECTS: "1"' in text

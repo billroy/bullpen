@@ -6,7 +6,6 @@ import json
 import asyncio
 import fcntl
 import importlib.util
-import inspect
 import os
 import pty
 import re
@@ -38,7 +37,7 @@ DEFAULT_BULLPEN_PORT = 8080
 DEFAULT_APP_PORT = 3000
 DEFAULT_BULLPEN_PORT_RANGE = (8081, 8180)
 DEFAULT_APP_PORT_RANGE = (3001, 3100)
-DEFAULT_MICROSANDBOX_BASE = "bullpen-microsandbox-0.7"
+DEFAULT_MICROSANDBOX_BASE = "bullpen-microsandbox-0.8"
 LOCALHOST = "127.0.0.1"
 PROFILE_ID_RE = re.compile(r"[^a-z0-9-]+")
 AI_PROVIDER_LABELS = {
@@ -122,12 +121,8 @@ def microsandbox_base_snapshots_payload() -> list[dict[str, Any]]:
     async def _list_snapshots() -> list[dict[str, Any]]:
         module = _load_deploy_sandbox_module()
         runtime = module.MicrosandboxRuntime()
-        list_snapshots = getattr(runtime.Snapshot, "list", None)
-        if not callable(list_snapshots):
-            return []
-        result = list_snapshots()
-        if inspect.isawaitable(result):
-            result = await result
+        await runtime.ensure_installed()
+        result = await runtime.context.checkpoints.list()
         snapshots = []
         for snapshot in result or []:
             name = str(getattr(snapshot, "name", "") or "").strip()
@@ -135,13 +130,18 @@ def microsandbox_base_snapshots_payload() -> list[dict[str, Any]]:
                 continue
             group = str(getattr(snapshot, "group", "") or "").strip()
             reference = str(getattr(snapshot, "reference", "") or "").strip()
-            logical_name = group if group and group == name else (reference or name)
+            logical_name = f"{group}:{name}" if group else (reference or name)
+            if group and group == name:
+                history = await runtime.context.snapshots.get(group)
+                head = await history.head()
+                if head is not None and head.id == snapshot.id:
+                    logical_name = group
             snapshots.append(
                 {
                     "name": logical_name,
                     "memberName": name,
                     "group": group,
-                    "reference": reference or (f"{group}:{name}" if group else name),
+                    "reference": f"{group}:{name}" if group else (reference or name),
                     "digest": str(getattr(snapshot, "digest", "") or ""),
                     "imageRef": str(getattr(snapshot, "image_ref", "") or ""),
                     "createdAt": getattr(snapshot, "created_at", None),

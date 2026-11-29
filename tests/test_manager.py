@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -399,6 +400,7 @@ def test_manager_api_lists_microsandbox_base_snapshots(tmp_path, monkeypatch):
     class Snapshot:
         def __init__(self, name, image_ref, group=None):
             self.name = name
+            self.id = f"id:{name}"
             self.group = group or name
             self.reference = f"{self.group}:{name}"
             self.digest = f"sha256:{name}"
@@ -415,7 +417,17 @@ def test_manager_api_lists_microsandbox_base_snapshots(tmp_path, monkeypatch):
             ]
 
     class FakeRuntime:
-        Snapshot = SnapshotApi
+        async def ensure_installed(self):
+            async def get(group):
+                class History:
+                    async def head(self):
+                        return Snapshot(group, "node:22-bookworm")
+
+                return History()
+
+            self.context = types.SimpleNamespace(
+                checkpoints=SnapshotApi, snapshots=types.SimpleNamespace(get=get)
+            )
 
     class FakeModule:
         MicrosandboxRuntime = FakeRuntime

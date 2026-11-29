@@ -27,6 +27,20 @@ def sb(monkeypatch):
     return module
 
 
+def fake_microsandbox(sb, monkeypatch, context, **overrides):
+    attrs = dict(
+        LocalContext=lambda: context,
+        Volume=object,
+        Network=object,
+        Image=object,
+        is_runtime_installed=lambda: True,
+    )
+    attrs.update(overrides)
+    monkeypatch.setitem(sys.modules, "microsandbox", types.SimpleNamespace(**attrs))
+    monkeypatch.setattr(sb, "microsandbox_distribution_version", lambda _: "0.8.3")
+    monkeypatch.setattr(sb, "configure_matching_microsandbox_runtime", lambda *_: None)
+
+
 def test_cli_requires_workspace_root(sb, monkeypatch):
     monkeypatch.chdir(ROOT)
 
@@ -834,8 +848,8 @@ def test_runtime_create_uses_expected_microsandbox_shape(sb, tmp_path, monkeypat
 
     class FakeVolume:
         @staticmethod
-        def bind(path, readonly=False):
-            return {"path": path, "readonly": readonly}
+        def bind(path, readonly=False, **owner):
+            return {"path": path, "readonly": readonly, **owner}
 
     class FakeNetwork:
         @staticmethod
@@ -844,7 +858,15 @@ def test_runtime_create_uses_expected_microsandbox_shape(sb, tmp_path, monkeypat
 
     class FakeSandbox:
         @staticmethod
-        def restore(snapshot, *, name, **kwargs):
+        async def get(name):
+            raise LookupError(name)
+
+        @staticmethod
+        async def remove(name):
+            raise LookupError(name)
+
+        @staticmethod
+        async def restore(snapshot, *, name, **kwargs):
             calls["snapshot"] = snapshot
             calls["name"] = name
             calls["kwargs"] = kwargs
@@ -852,17 +874,23 @@ def test_runtime_create_uses_expected_microsandbox_shape(sb, tmp_path, monkeypat
 
     class FakeSnapshot:
         @staticmethod
-        def get(name):
-            return types.SimpleNamespace(reference=name)
+        async def list():
+            class History:
+                name = "bullpen-microsandbox-local"
 
-    fake_module = types.SimpleNamespace(
-        Sandbox=FakeSandbox,
-        Snapshot=FakeSnapshot,
+                async def head(self):
+                    return types.SimpleNamespace(reference=f"{self.name}:{self.name}")
+
+            return [History()]
+
+    fake_microsandbox(
+        sb,
+        monkeypatch,
+        types.SimpleNamespace(sandboxes=FakeSandbox, snapshots=FakeSnapshot),
         Volume=FakeVolume,
         Network=FakeNetwork,
-        is_installed=lambda: True,
+        SandboxNotFoundError=LookupError,
     )
-    monkeypatch.setitem(sys.modules, "microsandbox", fake_module)
 
     workspace = tmp_path / "project"
     sandbox_home = tmp_path / "home"
@@ -902,10 +930,11 @@ def test_runtime_create_uses_expected_microsandbox_shape(sb, tmp_path, monkeypat
     assert calls["kwargs"]["network_policy"] == "allow-all"
     assert calls["kwargs"]["max_tcp_connections"] == 4096
     assert calls["kwargs"]["max_udp_connections"] == 4096
-    assert calls["kwargs"]["volumes"]["/app"] == {"path": str(ROOT), "readonly": True}
-    assert calls["kwargs"]["volumes"]["/workspace"] == {"path": str(workspace), "readonly": False}
+    owner = {"uid": sb.os.getuid(), "gid": sb.os.getgid()}
+    assert calls["kwargs"]["volumes"]["/app"] == {"path": str(ROOT), "readonly": True, **owner}
+    assert calls["kwargs"]["volumes"]["/workspace"] == {"path": str(workspace), "readonly": False, **owner}
     assert "/workspace/project" not in calls["kwargs"]["volumes"]
-    assert calls["kwargs"]["volumes"]["/home/bullpen"] == {"path": str(sandbox_home), "readonly": False}
+    assert calls["kwargs"]["volumes"]["/home/bullpen"] == {"path": str(sandbox_home), "readonly": False, **owner}
     assert "/home/bullpen/.codex" not in calls["kwargs"]["volumes"]
     assert config.runtime_env["BULLPEN_PROJECTS_ROOT"] == "/workspace"
     assert config.runtime_env["BULLPEN_START_WITHOUT_PROJECT"] == "1"
@@ -916,10 +945,46 @@ def test_runtime_create_uses_expected_microsandbox_shape(sb, tmp_path, monkeypat
     assert config.runtime_env["BULLPEN_MICROSANDBOX_GUEST_NOFILE"] == "65536"
     assert config.runtime_env["BULLPEN_MICROSANDBOX_MAX_CONNECTIONS"] == "4096"
 
+    asyncio.run(runtime.create_base_validation_sandbox("base-v", config.base, config, ROOT))
+    assert calls["name"] == "base-v"
+    assert calls["kwargs"]["ports"] == {}
+    assert calls["kwargs"]["volumes"] == {"/app": {"path": str(ROOT), "readonly": True}}
 
-def test_microsandbox_version_validation_rejects_stale_sdk(sb):
-    with pytest.raises(sb.DeployError, match=r"requires microsandbox >= 0\.7\.5"):
-        sb.validate_microsandbox_version("0.6.16")
+
+@pytest.mark.parametrize("version", ["0.7.16", "0.8.4"])
+def test_microsandbox_version_validation_rejects_unverified_sdk(sb, version):
+    with pytest.raises(sb.DeployError, match=r"requires microsandbox==0\.8\.3"):
+        sb.validate_microsandbox_version(version)
+
+
+def test_installs_matching_runtime_before_creating_local_context(sb, monkeypatch):
+    calls = []
+    context = object()
+
+    async def install_runtime(*, options):
+        calls.append(("install", options.version))
+
+    def local_context():
+        calls.append("local context")
+        return context
+
+    fake_microsandbox(
+        sb, monkeypatch, context,
+        LocalContext=local_context,
+        InstallOptions=types.SimpleNamespace,
+        install_runtime=install_runtime,
+        is_runtime_installed=lambda: False,
+    )
+    monkeypatch.setattr(
+        sb, "configure_matching_microsandbox_runtime",
+        lambda _module, version: calls.append(("check", version)),
+    )
+
+    runtime = sb.MicrosandboxRuntime()
+    asyncio.run(runtime.ensure_installed())
+
+    assert runtime.context is context
+    assert calls == [("install", "0.8.3"), ("check", "0.8.3"), "local context"]
 
 
 def test_runtime_uses_matching_bundled_pair_when_home_runtime_drifted(sb, tmp_path, monkeypatch):
@@ -973,53 +1038,55 @@ def test_network_connection_limit_is_enforced(sb, value):
         sb.validate_network_max_connections(value)
 
 
-def test_create_snapshot_uses_grouped_microsandbox_contract(sb, monkeypatch):
-    calls = {}
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_create_snapshot_uses_grouped_microsandbox_contract(sb, monkeypatch, rebuild):
+    calls = []
 
-    class FakeSnapshot:
-        @staticmethod
-        async def remove(name, **kwargs):
-            calls["removed"] = (name, kwargs)
+    class History:
+        name = "base"
 
-        @staticmethod
-        async def create(name, **kwargs):
-            calls["created"] = (name, kwargs)
+        async def checkpoints(self):
+            return [types.SimpleNamespace(name="base")]
 
-    fake_module = types.SimpleNamespace(
-        Sandbox=object,
-        Snapshot=FakeSnapshot,
-        Volume=object,
-        Network=object,
-    )
-    monkeypatch.setitem(sys.modules, "microsandbox", fake_module)
+        async def remove(self):
+            calls.append("removed")
 
-    asyncio.run(sb.MicrosandboxRuntime().create_snapshot("base-prepare", "base"))
+    async def list_histories():
+        return [History()] if rebuild else []
 
-    assert calls["removed"] == ("base:base", {"force": True})
-    assert calls["created"] == (
-        "base",
-        {
-            "from_sandbox": "base-prepare",
-            "group": "base",
-            "labels": {"app": "bullpen", "kind": "microsandbox-base"},
-        },
-    )
+    async def snapshot(name, *, initial_checkpoint, labels):
+        calls.append((name, initial_checkpoint, labels))
+
+    async def get_sandbox(name):
+        assert name == "base-prepare"
+        return types.SimpleNamespace(snapshot=snapshot)
+
+    fake_microsandbox(sb, monkeypatch, types.SimpleNamespace(
+        snapshots=types.SimpleNamespace(list=list_histories),
+        sandboxes=types.SimpleNamespace(get=get_sandbox),
+    ))
+    runtime = sb.MicrosandboxRuntime()
+    asyncio.run(runtime.ensure_installed())
+    asyncio.run(runtime.create_snapshot("base-prepare", "base"))
+
+    expected_capture = ("base", "base", {"app": "bullpen", "kind": "microsandbox-base"})
+    assert calls == (["removed", expected_capture] if rebuild else [expected_capture])
 
 
-def test_get_running_sandbox_connects_catalog_handle(sb):
-    connected = types.SimpleNamespace(exec=lambda *_args, **_kwargs: None)
+def test_get_running_sandbox_uses_executable_resource(sb):
+    class Sandbox:
+        async def status(self):
+            return "running"
 
-    class Handle:
-        async def connect(self):
-            return connected
+    sandbox = Sandbox()
 
     class Runtime:
         async def get(self, _name):
-            return Handle()
+            return sandbox
 
     config = types.SimpleNamespace(sandbox_name="demo")
 
-    assert asyncio.run(sb.get_running_sandbox(Runtime(), config)) is connected
+    assert asyncio.run(sb.get_running_sandbox(Runtime(), config)) is sandbox
 
 
 def test_host_port_preflight_reports_occupied_ports(sb, tmp_path, monkeypatch):
@@ -1261,7 +1328,7 @@ def test_bullpen_start_and_verification_use_venv_python(sb):
     assert "chown -R bullpen:\"$group_name\" /var/lib/bullpen" in prepare_command
     assert "chown -R bullpen:\"$group_name\" /home/bullpen\n" not in prepare_command
     assert "test -w /home/bullpen" in prepare_command
-    assert any('cp -a /app/static/. "$BULLPEN_STATIC_ROOT"/' in command for command in command_texts)
+    assert any('cp -RP /app/static/. "$BULLPEN_STATIC_ROOT"/' in command for command in command_texts)
     assert any("BULLPEN_BOOTSTRAP_PASSWORD=pw" in command for command in command_texts)
     assert any("su -s /bin/bash bullpen -c" in command for command in command_texts)
     assert any("bullpen.py --bootstrap-credentials" in command for command in command_texts)
@@ -1486,13 +1553,16 @@ def test_localhost_auth_callback_rejects_non_callback_urls(sb):
 def test_run_auth_command_dispatches_to_selected_setup_item(sb, monkeypatch):
     calls = []
 
+    async def running():
+        return "running"
+
     class FakeRuntime:
         async def ensure_installed(self):
             calls.append("ensure")
 
         async def get(self, name):
             calls.append(("get", name))
-            return types.SimpleNamespace(exec=lambda *_args, **_kwargs: None)
+            return types.SimpleNamespace(status=running, exec=lambda *_args, **_kwargs: None)
 
     async def fake_health(config):
         calls.append("health")
@@ -1561,12 +1631,15 @@ def test_run_test_provider_command_warns_but_continues_when_bullpen_unhealthy(sb
         target="claude",
     )
 
+    async def running():
+        return "running"
+
     class FakeRuntime:
         async def ensure_installed(self):
             return None
 
         async def get(self, name):
-            return types.SimpleNamespace(exec=lambda *_args, **_kwargs: None)
+            return types.SimpleNamespace(status=running, exec=lambda *_args, **_kwargs: None)
 
     async def fake_health(_config):
         raise sb.DeployError("Bullpen health check failed for http://127.0.0.1:8080/health: boom")
@@ -2040,7 +2113,7 @@ def test_microsandbox_prepare_cli_defaults_to_node_base(sb, tmp_path, monkeypatc
     config = sb.config_from_args(["--prepare-base", "--source-dir", str(ROOT), "--no-open"])
 
     assert config.action == "prepare-base"
-    assert config.base == "bullpen-microsandbox-0.7"
+    assert config.base == "bullpen-microsandbox-0.8"
     assert config.source_image == "node:22-bookworm"
     assert config.prepare_source == ROOT
     assert config.prepare_base_policy == "auto"
@@ -2065,7 +2138,7 @@ def test_prepare_base_validates_codex_helper_before_and_after_snapshot(sb, monke
         async def create_snapshot(self, name, base):
             commands.append(("snapshot", name, base))
 
-        async def create_base_validation_sandbox(self, name, base, config):
+        async def create_base_validation_sandbox(self, name, base, config, source):
             commands.append(("create-validation", name, base, config.base))
             return validation_sandbox
 
