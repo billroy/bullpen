@@ -627,6 +627,19 @@ def test_notification_delivery_timeout_blocks_when_browser_does_not_ack(monkeypa
         blocked = _wait_for_task_status(app.config["bp_dir"], created["id"], "blocked")
         assert blocked["assigned_to"] == ""
 
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            cancelled = _event_payloads(client, "notification:cancel")
+            if cancelled:
+                break
+            time.sleep(0.02)
+        assert cancelled == [{
+            "workspaceId": notification_events[0]["workspaceId"],
+            "delivery_id": notification_events[0]["id"],
+            "slot": 0,
+            "task_id": created["id"],
+        }]
+
         layout_path = os.path.join(app.config["bp_dir"], "layout.json")
         final_layout = json.load(open(layout_path, encoding="utf-8"))
         assert final_layout["slots"][0]["task_queue"] == []

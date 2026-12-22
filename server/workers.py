@@ -1480,7 +1480,7 @@ def _schedule_notification_delivery_timeout(bp_dir, slot_index, delivery_id, tas
         return None
 
     def _timeout():
-        complete_notification_delivery(
+        expired = complete_notification_delivery(
             bp_dir,
             slot_index,
             delivery_id,
@@ -1490,6 +1490,12 @@ def _schedule_notification_delivery_timeout(bp_dir, slot_index, delivery_id, tas
             socketio=socketio,
             ws_id=ws_id,
         )
+        if expired and socketio:
+            _ws_emit(socketio, "notification:cancel", {
+                "delivery_id": delivery_id,
+                "slot": slot_index,
+                "task_id": task_id,
+            }, ws_id)
 
     timer = threading.Timer(timeout, _timeout)
     timer.daemon = True

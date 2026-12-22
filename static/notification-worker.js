@@ -10,6 +10,12 @@
   const MAX_TOASTS = 20;
   const VISIBLE_TOASTS = 3;
   const GLOBAL_START_GAP_MS = 250;
+  const MODEL_LOAD_TIMEOUT_MS = 20000;
+  const PLAYBACK_STALL_MS = 110000;
+
+  function workerKeyFor(payload) {
+    return JSON.stringify([payload.workspaceId, payload.slot ?? payload.worker?.name]);
+  }
   const DEFAULT_FLAGS = {
     enabled: true,
     toasts: true,
@@ -83,7 +89,8 @@
     _workerCooldowns: new Map(),
     _lastStart: 0,
     _speechQueue: [],
-    _speaking: false,
+    _activeSpeech: null,
+    get _speaking() { return !!this._activeSpeech; },
     _socket: null,
     _activeDeliveries: new Map(),
     _paradeeModels: new Map(),
@@ -97,7 +104,7 @@
       if (!(key in DEFAULT_FLAGS)) return;
       this.flags[key] = !!value;
       saveFlags(this.flags);
-      if (key === 'speech' && !this.flags.speech) this.stopSpeech();
+      if ((key === 'speech' || key === 'enabled') && !this.flags[key]) this.stopSpeech();
       this.renderToasts();
     },
 
@@ -108,23 +115,21 @@
     },
 
     stopSpeech() {
+      // Also invalidate speech scheduled inside the notification start gap.
       this._speechGeneration++;
-      for (const item of this._speechQueue.splice(0)) {
-        try { item.resolve?.(); } catch (_err) {}
+      for (const item of this._speechQueue.splice(0)) item.resolve();
+      if (this._activeSpeech) this._cancelSpeech(this._activeSpeech);
+    },
+
+    _cancelSpeech(item) {
+      if (this._activeSpeech === item) {
+        this._activeSpeech = null;
+        item.stopPlayback?.();
+      } else {
+        this._speechQueue = this._speechQueue.filter(other => other !== item);
       }
-      this._speaking = false;
-      try {
-        window.speechSynthesis?.cancel();
-      } catch (_err) {}
-      try {
-        this._currentAudio?.pause?.();
-        this._currentAudio?.onended?.();
-      } catch (_err) {}
-      this._currentAudio = null;
-      try {
-        this._currentSpeechDuckRelease?.();
-      } catch (_err) {}
-      this._currentSpeechDuckRelease = null;
+      item.resolve();
+      this._drainSpeech();
     },
 
     init(socket) {
@@ -137,37 +142,37 @@
 
     handle(payload) {
       if (!payload || typeof payload !== 'object') return;
-      if (!this.flags.enabled) {
-        this.completeDelivery(payload, 'complete');
+      const id = String(payload.id || payload.delivery_id || '');
+      if (id && this._activeDeliveries.has(id)) return;
+      if (!this.flags.enabled || this._shouldDedupe(payload)) {
+        this.completeDelivery(payload);
         return;
       }
-      if (this._shouldDedupe(payload)) {
-        this.completeDelivery(payload, 'complete');
-        return;
-      }
-      const run = () => {
-        this._deliver(payload)
-          .then(() => this.completeDelivery(payload, 'complete'))
-          .catch(err => this.completeDelivery(payload, 'failed', err?.message || String(err || 'delivery failed')));
-      };
-      const now = Date.now();
-      const gap = now - this._lastStart;
-      if (gap >= GLOBAL_START_GAP_MS) {
-        this._lastStart = now;
-        run();
-        return;
-      }
-      setTimeout(() => {
+      const generation = this._speechGeneration;
+      const delivery = { payload };
+      if (id) this._activeDeliveries.set(id, delivery);
+      const run = async () => {
         this._lastStart = Date.now();
-        run();
-      }, Math.max(0, GLOBAL_START_GAP_MS - gap));
+        let failure;
+        try {
+          if (this.flags.enabled) await this._deliver(payload, generation);
+        } catch (err) {
+          failure = err?.message || String(err || 'delivery failed');
+        }
+        // Worker Stop has already cleared the server's pending delivery.
+        if (id && this._activeDeliveries.get(id) !== delivery) return;
+        if (id) this._activeDeliveries.delete(id);
+        this.completeDelivery(payload, failure ? 'failed' : 'complete', failure);
+      };
+      const delay = GLOBAL_START_GAP_MS - (Date.now() - this._lastStart);
+      if (delay > 0) delivery.timer = setTimeout(run, delay);
+      else run();
     },
 
     completeDelivery(payload, status = 'complete', error = '') {
       if (!this._socket || !payload) return;
       if (payload.ephemeral) return;
       const deliveryId = String(payload.id || payload.delivery_id || '');
-      if (deliveryId) this._activeDeliveries.delete(deliveryId);
       this._socket.emit('notification:complete', {
         workspaceId: payload.workspaceId,
         delivery_id: deliveryId,
@@ -181,15 +186,18 @@
     cancelDelivery(payload) {
       const deliveryId = String(payload?.delivery_id || payload?.id || '');
       if (!deliveryId) return;
-      const active = this._activeDeliveries.get(deliveryId);
-      if (active?.cancel) active.cancel();
+      const delivery = this._activeDeliveries.get(deliveryId);
+      if (!delivery) return;
       this._activeDeliveries.delete(deliveryId);
+      clearTimeout(delivery.timer);
+      const item = [this._activeSpeech, ...this._speechQueue].find(entry => entry?.payload === delivery.payload);
+      if (item) this._cancelSpeech(item);
     },
 
     _shouldDedupe(payload) {
       const policy = payload.policy || {};
       const now = Date.now();
-      const workerKey = String(payload.slot ?? payload.worker?.name ?? 'worker');
+      const workerKey = workerKeyFor(payload);
       const cooldownMs = Math.max(0, Number(policy.cooldown_ms || 0));
       const lastWorker = this._workerCooldowns.get(workerKey) || 0;
       if (cooldownMs && now - lastWorker < cooldownMs) return true;
@@ -206,29 +214,13 @@
       return false;
     },
 
-    async _deliver(payload) {
+    async _deliver(payload, generation) {
       const channels = payload.channels || {};
-      const deliveryId = String(payload.id || '');
-      const controllers = [];
-      if (deliveryId) {
-        this._activeDeliveries.set(deliveryId, {
-          cancel: () => {
-            for (const cancel of controllers) {
-              try { cancel(); } catch (_err) {}
-            }
-            this.stopSpeech();
-          },
-        });
-      }
-      try {
-        const promises = [];
-        if (channels.toast?.enabled && this.flags.toasts) this.addToast(payload);
-        if (channels.sound?.enabled && this.flags.sounds) this.playSound(channels.sound);
-        if (channels.speech?.enabled && this.flags.speech) promises.push(this.speak(channels.speech, payload));
-        if (channels.flash?.enabled && this.flags.flash) this.flash(channels.flash);
-        await Promise.all(promises);
-      } finally {
-        if (deliveryId) this._activeDeliveries.delete(deliveryId);
+      if (channels.toast?.enabled && this.flags.toasts) this.addToast(payload);
+      if (channels.sound?.enabled && this.flags.sounds) this.playSound(channels.sound);
+      if (channels.flash?.enabled && this.flags.flash) this.flash(channels.flash);
+      if (channels.speech?.enabled && this.flags.speech && generation === this._speechGeneration) {
+        await this.speak(channels.speech, payload);
       }
     },
 
@@ -337,43 +329,43 @@
     speak(speech, payload) {
       const text = window.normalizeSpeechText(speech.text);
       if (!text) return Promise.resolve();
-      const workerKey = String(payload.slot ?? payload.worker?.name ?? 'worker');
-      for (const item of this._speechQueue.filter(item => item.workerKey === workerKey)) {
-        try { item.resolve?.(); } catch (_err) {}
+      const workerKey = workerKeyFor(payload);
+      // Only supersede waiting updates from the same worker. Each MCP call
+      // is independent even though they share the synthetic "mcp" slot.
+      if (!payload.ephemeral) {
+        const previous = this._speechQueue.find(item => item.workerKey === workerKey);
+        if (previous) this._cancelSpeech(previous);
       }
-      this._speechQueue = this._speechQueue.filter(item => item.workerKey !== workerKey);
-      const promise = new Promise((resolve, reject) => {
-        this._speechQueue.push({ speech: { ...speech, text }, workerKey, resolve, reject });
+      return new Promise((resolve, reject) => {
+        this._speechQueue.push({ speech: { ...speech, text }, workerKey, payload, resolve, reject });
         if (this._speechQueue.length > 3) this._speechQueue.shift().resolve();
         this._drainSpeech();
       });
-      return promise;
     },
 
     async _drainSpeech() {
-      if (this._speaking || !this._speechQueue.length) return;
-      const { speech, resolve, reject } = this._speechQueue.shift();
-      const generation = this._speechGeneration;
-      this._speaking = true;
+      if (this._activeSpeech || !this._speechQueue.length) return;
+      const item = this._speechQueue.shift();
+      this._activeSpeech = item;
+      const { speech } = item;
       try {
         if (speech.engine === 'web-speech') {
-          await this._speakWebSpeechPromise(speech);
+          await this._speakWebSpeech(item);
         } else {
           try {
-            await this._speakParadee(speech, generation);
+            await this._speakParadee(item);
           } catch (err) {
+            if (this._activeSpeech !== item) return;
             if (speech.engine !== 'default') throw err;
-            if (generation === this._speechGeneration) {
-              await this._speakWebSpeechPromise({ ...speech, voice: '' });
-            }
+            await this._speakWebSpeech(item);
           }
         }
-        resolve();
+        item.resolve();
       } catch (err) {
-        reject(err);
+        item.reject(err);
       } finally {
-        if (generation === this._speechGeneration) {
-          this._speaking = false;
+        if (this._activeSpeech === item) {
+          this._activeSpeech = null;
           this._drainSpeech();
         }
       }
@@ -384,7 +376,7 @@
       const voice = voices.find(item => item.value === id) || voices[0];
       // Keep two recent models warm without retaining eleven WASM heaps.
       const cache = this._paradeeModels;
-      const pending = cache.get(voice.value) || load(voice);
+      const pending = cache.get(voice.value) || this._loadWithTimeout(load(voice));
       cache.delete(voice.value);
       cache.set(voice.value, pending);
       if (cache.size > 2) cache.delete(cache.keys().next().value);
@@ -396,47 +388,104 @@
       }
     },
 
-    async _speakParadee(speech, generation) {
+    async _loadWithTimeout(promise) {
+      let timer;
+      try {
+        return await Promise.race([promise, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Paradee voice load timed out')), MODEL_LOAD_TIMEOUT_MS);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async _speakParadee(item) {
+      const { speech } = item;
       const tts = await this.loadParadee(speech.voice);
-      if (generation !== this._speechGeneration) return;
-      const samples = await tts.synth(String(speech.text || ''));
-      if (generation !== this._speechGeneration) return;
+      if (this._activeSpeech !== item) return;
+      const samples = await tts.synth(speech.text);
+      if (this._activeSpeech !== item) return;
       const url = URL.createObjectURL(window.Paradee.wav(samples, tts.sampleRate));
       try {
-        await this._playGeneratedAudio(url, speech);
+        const audio = new Audio(url);
+        audio.volume = Math.max(0, Math.min(Number(speech.volume ?? 1), 1));
+        audio.playbackRate = Math.max(0.5, Math.min(Number(speech.rate ?? 1), 2));
+        this._currentAudio = audio;
+        try {
+          await this._playSpeech(item, audio, 'onended', () => audio.play(), () => audio.pause());
+        } catch (err) {
+          // WebKit can reject even local blob URLs when the browser is offline.
+          // Do not retry autoplay denials or replay partially heard speech.
+          if (this._activeSpeech !== item || err.name !== 'NotSupportedError' ||
+              audio.currentTime > 0 || !window.AudioContext) throw err;
+          await this._playSamples(item, samples, tts.sampleRate, audio);
+        }
       } finally {
         URL.revokeObjectURL(url);
       }
     },
 
-    _playGeneratedAudio(url, speech) {
+    async _playSamples(item, samples, rate, audio) {
+      const context = new window.AudioContext();
+      try {
+        const source = context.createBufferSource();
+        source.buffer = context.createBuffer(1, samples.length, rate);
+        source.buffer.copyToChannel(samples, 0);
+        source.playbackRate.value = audio.playbackRate;
+        const gain = context.createGain();
+        gain.gain.value = audio.volume;
+        source.connect(gain);
+        gain.connect(context.destination);
+        await this._playSpeech(item, source, 'onended', () => {
+          source.start();
+          return context.resume();
+        }, () => source.stop());
+      } finally {
+        context.close().catch(() => {});
+      }
+    },
+
+    // Browser APIs can omit the end event on cancellation. Use a single
+    // settlement path for cancellation, errors, late events and duck release.
+    _playSpeech(item, player, endEvent, start, stop) {
       return new Promise((resolve, reject) => {
-        const audio = new Audio(url);
-        this._currentAudio = audio;
         const releaseDuck = this._startAmbientSpeechDuck();
-        this._currentSpeechDuckRelease = releaseDuck;
-        let finished = false;
-        const finish = (callback) => {
-          if (finished) return;
-          finished = true;
-          if (this._currentAudio === audio) this._currentAudio = null;
-          if (this._currentSpeechDuckRelease === releaseDuck) this._currentSpeechDuckRelease = null;
+        let timer;
+        const progressEvent = endEvent === 'onended' ? 'ontimeupdate' : 'onboundary';
+        const timeout = player.buffer?.duration
+          ? Math.max(PLAYBACK_STALL_MS, player.buffer.duration * 1000 / player.playbackRate.value + 10000)
+          : PLAYBACK_STALL_MS;
+        const finish = (error, cancel = false) => {
+          if (item.stopPlayback !== cancelPlayback) return;
+          item.stopPlayback = null;
+          clearTimeout(timer);
+          player[progressEvent] = player[endEvent] = player.onerror = null;
+          if (this._currentAudio === player) this._currentAudio = null;
+          if (cancel || error) {
+            try { stop(); } catch (_err) {}
+          }
           try { releaseDuck(); } catch (_err) {}
-          callback();
+          if (error) reject(error);
+          else resolve();
         };
-        audio.volume = Math.max(0, Math.min(Number(speech.volume ?? 1), 1));
-        audio.playbackRate = Math.max(0.5, Math.min(Number(speech.rate ?? 1), 2));
-        audio.onended = () => {
-          finish(resolve);
+        const cancelPlayback = () => finish(null, true);
+        item.stopPlayback = cancelPlayback;
+        const resetTimeout = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => finish(new Error('Speech playback timed out')), timeout);
         };
-        audio.onerror = () => {
-          finish(() => reject(new Error('Generated Paradee audio could not play')));
+        player[progressEvent] = resetTimeout;
+        resetTimeout();
+        player[endEvent] = () => finish();
+        player.onerror = event => {
+          const error = new Error(event?.error || 'Speech playback failed');
+          if (player.error?.code === 4) error.name = 'NotSupportedError';
+          finish(error);
         };
         try {
-          const playResult = audio.play();
-          if (playResult?.catch) playResult.catch(err => finish(() => reject(err)));
+          start()?.catch?.(err => finish(err));
         } catch (err) {
-          finish(() => reject(err));
+          finish(err);
         }
       });
     },
@@ -451,50 +500,21 @@
       }
     },
 
-    _speakWebSpeech(speech, done) {
+    _speakWebSpeech(item) {
+      const { speech } = item;
       const synth = window.speechSynthesis;
-      if (!synth) return false;
-      const utterance = new SpeechSynthesisUtterance(String(speech.text || ''));
-      const releaseDuck = this._startAmbientSpeechDuck();
-      this._currentSpeechDuckRelease = releaseDuck;
-      let finished = false;
-      const finish = (notifyDone = true) => {
-        if (finished) return;
-        finished = true;
-        if (this._currentSpeechDuckRelease === releaseDuck) this._currentSpeechDuckRelease = null;
-        try { releaseDuck(); } catch (_err) {}
-        if (notifyDone && typeof done === 'function') done();
-      };
+      if (!synth || typeof SpeechSynthesisUtterance === 'undefined') throw new Error('Web Speech is unavailable');
+      const utterance = new SpeechSynthesisUtterance(speech.text);
       utterance.rate = Math.max(0.5, Math.min(Number(speech.rate ?? 1), 2));
       utterance.volume = Math.max(0, Math.min(Number(speech.volume ?? 1), 1));
-      const voiceName = String(speech.voice || '').trim();
-      if (voiceName) {
-        const voice = synth.getVoices().find(v => v.name === voiceName || v.voiceURI === voiceName);
+      if (speech.engine === 'web-speech' && speech.voice) {
+        const voice = synth.getVoices().find(v => v.name === speech.voice || v.voiceURI === speech.voice);
         if (voice) {
           utterance.voice = voice;
           utterance.lang = voice.lang;
         }
       }
-      utterance.onend = () => {
-        finish();
-      };
-      utterance.onerror = () => {
-        finish();
-      };
-      try {
-        synth.speak(utterance);
-        return true;
-      } catch (_err) {
-        finish(false);
-        return false;
-      }
-    },
-
-    _speakWebSpeechPromise(speech) {
-      return new Promise((resolve, reject) => {
-        const ok = this._speakWebSpeech(speech, resolve);
-        if (!ok) reject(new Error('Web Speech is unavailable'));
-      });
+      return this._playSpeech(item, utterance, 'onend', () => synth.speak(utterance), () => synth.cancel());
     },
 
     flash(flash) {

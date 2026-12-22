@@ -466,12 +466,20 @@ See [speech generation](speech-generation.md) for voice IDs, MCP examples and de
 
 ### Speech Queueing
 
-- Only one utterance plays at a time by default.
-- New speech notifications interrupt older speech from the same worker.
-- Different workers queue up to three utterances total.
-- A global Stop speech control cancels the queue.
-- Speech is disabled until the browser audio context / speech system has been
-  unlocked by a user gesture, consistent with browser autoplay rules.
+Each browser plays one utterance at a time and holds up to three waiting
+messages in arrival order. New updates replace waiting speech for the same
+workspace and worker. They leave active playback alone. MCP calls queue
+independently. When the queue overflows, the oldest waiting message is skipped.
+
+- **Stop speech** clears local playback, waiting messages and speech scheduled
+  during the start delay. Disabling speech or notification workers does the same.
+  The browser acknowledges skipped speech so local controls do not stall tickets.
+- **Stop worker** cancels only that delivery. The browser suppresses completion
+  for the cancelled delivery and continues with the next queued message.
+- If the server times out a pending delivery, it blocks the ticket and sends a
+  targeted cancellation to connected browsers.
+- A browser may require a user gesture before playback. Try **Preview voice**
+  in the worker form to check permission and voice availability.
 
 ---
 

@@ -11,10 +11,18 @@ playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[1] / "static"
 
 
-def test_paradee_comparison_offline():
+@pytest.mark.parametrize("engine", ["chromium", "webkit", "firefox"])
+def test_paradee_comparison_offline(engine):
+    external = []
+    offline = False
+
     def serve(route):
         url = urlsplit(route.request.url)
         if url.hostname != "localhost":
+            external.append(route.request.url)
+            route.abort()
+            return
+        if offline:
             route.abort()
             return
         path = (STATIC / url.path.lstrip("/")).resolve()
@@ -25,14 +33,18 @@ def test_paradee_comparison_offline():
 
     with playwright.sync_playwright() as runtime:
         try:
-            browser = runtime.chromium.launch()
+            browser = getattr(runtime, engine).launch(timeout=15000)
         except playwright.Error as error:
             if "Executable doesn't exist" in str(error):
-                pytest.skip("Playwright Chromium is not installed")
+                pytest.skip(f"Playwright {engine} is not installed")
+            if engine == "firefox" and "sandbox_extension_issue_file_to_process failed" in str(error):
+                pytest.skip("Firefox could not start its macOS sandboxed child process")
             raise
         try:
             page = browser.new_page()
-            page.route("**/*", serve)
+            page.set_default_timeout(10000)
+            page.route("http://**/*", serve)
+            page.route("https://**/*", serve)
             page.goto("http://localhost/tts-playground.html")
             assert set(page.evaluate("Paradee.voices.map(v => v.value)")) == NOTIFICATION_PARADEE_VOICES
             page.click("#compare")
@@ -70,5 +82,38 @@ def test_paradee_comparison_offline():
             page.wait_for_function("document.querySelector('#v3-audio').duration > 1")
             page.fill("#shared-text", " ")
             assert page.is_disabled("#compare")
+            assert not external
+
+            # Load through the worker, then disconnect from Bullpen as well.
+            page.add_script_tag(url="/notification-worker.js")
+            page.evaluate("NotificationWorkers.loadParadee('heart_v3').then(() => true)")
+            offline = True
+            page.context.set_offline(True)
+            page.evaluate("""() => {
+                const play = document.createElement('button');
+                play.id = 'test-worker';
+                play.textContent = 'Play worker speech';
+                play.onclick = () => {
+                    NotificationWorkers.speak(
+                        {engine: 'paradee', voice: 'heart_v3', text: 'Ready for review.'}, {slot: 1}
+                    ).catch(err => { window.playError = String(err); });
+                };
+                document.body.prepend(play);
+            }""")
+            page.click("#test-worker")
+            page.wait_for_function("window.playError || !!NotificationWorkers._activeSpeech?.stopPlayback")
+            page.wait_for_function("!NotificationWorkers._speaking")
+            assert not page.evaluate("window.playError")
+            page.click("#test-worker")
+            page.wait_for_function("!!NotificationWorkers._activeSpeech?.stopPlayback")
+            page.evaluate("NotificationWorkers.stopSpeech()")
+            page.wait_for_function("!NotificationWorkers._speaking")
+            assert page.evaluate("!NotificationWorkers._speaking && !NotificationWorkers._currentAudio")
+            with pytest.raises(playwright.Error):
+                page.evaluate("NotificationWorkers.loadParadee('heart_v4').then(() => true)")
+            page.context.set_offline(False)
+            offline = False
+            assert page.evaluate("NotificationWorkers.loadParadee('heart_v4').then(() => true)")
+            assert not external
         finally:
             browser.close()

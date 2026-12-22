@@ -33,6 +33,24 @@ caches two recent models in memory. No cloud API key or GPU is required.
 To check the vendored files, run `shasum -a 256 -c SHA256SUMS` inside
 `static/vendor/paradee`. Preserve the license and attribution files when distributing.
 
+## Connectivity and recovery
+
+Paradee needs no internet access when the browser can reach Bullpen. Once a voice
+is loaded it can synthesize locally in that open tab even if the connection drops.
+A new voice or a page reload may require Bullpen. New worker and MCP events also
+require a server connection. Browser-provided Web Speech voices may use the network.
+
+The worker allows 20 seconds for model loading and retries failed loads on the
+next request. Playback with no progress for 110 seconds releases the queue.
+Automatic mode tries Web Speech once on failure. Explicit Paradee mode reports
+the error to the worker. When WebKit rejects a local audio URL before playback,
+the worker can play the generated samples through Web Audio instead.
+
+Run `node --test tests/js/speech_queue.js` for deterministic queue and error tests.
+Run `python3 -m pytest -rs tests/test_tts_playground.py` with Playwright for
+Chromium, WebKit and Firefox playback, offline use and reconnection. Check the
+skip report for unavailable browser engines.
+
 ## Spoken text
 
 The browser runs `static/speech-text.js` on the rendered English message before

@@ -78,7 +78,6 @@ def test_notification_worker_runtime_caps_and_settings_exist():
     assert "window.ambientAudio.setVolume?.(volume)" in text
     assert "_startAmbientSpeechDuck" in text
     assert "audio._holdAmbientDuck(6)" in text
-    assert "this._currentSpeechDuckRelease?.();" in text
     assert "Notification workers" in toolbar
     assert "onToggleNotificationFlag" in toolbar
 
@@ -149,3 +148,10 @@ def test_shared_speech_normalization():
     if not node:
         pytest.skip("node not available")
     subprocess.run([node, str(ROOT / "tests/js/speech_text.js")], check=True, timeout=15)
+
+
+def test_notification_speech_queue():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    subprocess.run([node, "--test", str(ROOT / "tests/js/speech_queue.js")], check=True, timeout=15)

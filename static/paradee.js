@@ -21,11 +21,17 @@
     const bytes = new Uint8Array(await response.arrayBuffer());
     // Some servers already applied Content-Encoding: gzip.
     if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+    if (typeof DecompressionStream !== 'function') {
+      throw new Error('This browser cannot decompress this voice. Choose Heart v3, Heart v4 or Web Speech.');
+    }
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
   async function load(voice) {
+    if (typeof WebAssembly === 'undefined') {
+      throw new Error('Paradee requires WebAssembly. Choose Web Speech in this browser.');
+    }
     const { loadParadee } = await import('./vendor/paradee/paradee.mjs');
     if (voice.model) return loadParadee({ model: voice.model });
 
@@ -51,6 +57,9 @@
 
   // Encode Paradee's mono float samples as 16-bit PCM for native audio controls.
   function wav(samples, rate) {
+    if (!samples?.length || !Number.isFinite(rate) || rate <= 0) {
+      throw new Error('Paradee returned invalid audio');
+    }
     const buffer = new ArrayBuffer(44 + samples.length * 2);
     const view = new DataView(buffer);
     const write = (offset, value) => new Uint8Array(buffer, offset, value.length).set(new TextEncoder().encode(value));
@@ -66,7 +75,10 @@
     view.setUint16(34, 16, true);
     write(36, 'data');
     view.setUint32(40, samples.length * 2, true);
-    samples.forEach((x, i) => view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, x)) * 32767), true));
+    samples.forEach((x, i) => {
+      if (!Number.isFinite(x)) throw new Error('Paradee returned invalid samples');
+      view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, x)) * 32767), true);
+    });
     return new Blob([buffer], { type: 'audio/wav' });
   }
 
