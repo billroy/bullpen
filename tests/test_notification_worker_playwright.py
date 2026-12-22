@@ -127,8 +127,13 @@ def test_notification_dialog_controls_and_run_menu_with_playwright():
                 modal.get_by_placeholder("{ticket.title} is ready.").fill(
                     "Speak {ticket.priority} {ticket.title}"
                 )
-                modal.get_by_label("Engine").select_option("kokoro")
-                modal.get_by_label("Voice").select_option("af_bella")
+                modal.get_by_label("Engine").select_option("paradee")
+                assert modal.get_by_label("Voice").locator("option").count() == 11
+                modal.get_by_label("Voice").select_option("heart_v4")
+                modal.get_by_role("button", name="Preview voice").click()
+                page.wait_for_function("window.NotificationWorkers._currentAudio?.currentTime > 0")
+                page.wait_for_function("!window.NotificationWorkers._speaking")
+                modal.get_by_label("Voice").select_option("everly")
                 modal.locator('input[type="number"]').nth(1).fill("1.4")
                 modal.locator('input[type="number"]').nth(2).fill("0.6")
                 modal.get_by_role("checkbox", name="Sound", exact=True).check()
@@ -161,15 +166,6 @@ def test_notification_dialog_controls_and_run_menu_with_playwright():
                 modal.get_by_role("button", name="Save").click()
 
                 page.evaluate("""
-                    window.BULLPEN_KOKORO_LOADER = async () => ({
-                      KokoroTTS: {
-                        from_pretrained: async () => ({
-                          generate: async () => ({
-                            toBlob: () => new Blob(['fake-audio'], { type: 'audio/wav' })
-                          })
-                        })
-                      }
-                    });
                     HTMLMediaElement.prototype.play = function () {
                       setTimeout(() => {
                         if (typeof this.onended === 'function') this.onended();

@@ -1,0 +1,15 @@
+Paradee Heart v3 and v4 playground assets
+Source https://mesmer.tools/paradee/v3/ (runtime subset)
+Checksums from https://mesmer.tools/paradee/v3/SHA256SUMS
+
+MesmerTools' pdn v3 runtime and Heart models are derived from Paradee-8M
+v1.1 by Sahil Mahendrakar, distilled from Kokoro-82M by hexgrad.
+https://huggingface.co/hexgrad/Kokoro-82M
+See LICENSES.md for component credits and LICENSE for Apache 2.0 terms.
+
+Additional voices from https://mesmer.tools/paradee/voices/ and decoder
+from https://mesmer.tools/paradee/pv/ by MesmerTools. See voices/LICENSES.md
+for Gradium and Kyutai credits. Wren uses the default model. File name
+suffixes identify the uncompressed SHA-256 prefix. SHA256SUMS covers the
+files as shipped here. Bullpen modified paradee.mjs to allow selecting
+the Phonon decoder with the same tokenizer and compact English lexicon.

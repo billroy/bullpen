@@ -3059,8 +3059,8 @@ class TestNotificationWorker:
                 "speech": {
                     "enabled": True,
                     "template": "Speak {ticket.priority} {ticket.title}: {ticket.last_stdout}",
-                    "engine": "kokoro",
-                    "voice": "af_heart",
+                    "engine": "paradee",
+                    "voice": "heart_v3",
                     "rate": 1,
                     "volume": 1,
                 },
@@ -3147,8 +3147,8 @@ class TestNotificationWorker:
                 "speech": {
                     "enabled": False,
                     "template": "{ticket.title}",
-                    "engine": "kokoro",
-                    "voice": "af_heart",
+                    "engine": "paradee",
+                    "voice": "heart_v3",
                     "rate": 1,
                     "volume": 1,
                 },

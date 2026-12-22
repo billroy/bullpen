@@ -8,8 +8,8 @@ const DEFAULT_NOTIFICATION_FORM = {
   speech: {
     enabled: false,
     template: '{ticket.title} is ready.',
-    voice: 'af_heart',
-    engine: 'kokoro',
+    voice: 'heart_v3',
+    engine: 'paradee',
     rate: 1.0,
     volume: 1.0,
   },
@@ -30,16 +30,6 @@ const DEFAULT_NOTIFICATION_FORM = {
     dedupe_window_ms: 3000,
   },
 };
-
-const KOKORO_VOICE_OPTIONS = [
-  { value: 'af_heart', label: 'Heart - US female' },
-  { value: 'af_bella', label: 'Bella - US female' },
-  { value: 'af_nicole', label: 'Nicole - US female' },
-  { value: 'am_michael', label: 'Michael - US male' },
-  { value: 'am_fenrir', label: 'Fenrir - US male' },
-  { value: 'bf_emma', label: 'Emma - UK female' },
-  { value: 'bm_george', label: 'George - UK male' },
-];
 
 const NOTIFICATION_SOUND_OPTIONS = [
   { value: 'toast', label: 'Toast chime' },
@@ -158,6 +148,8 @@ const WorkerConfigModal = {
       opencodeModelProvider: '',
       opencodeModelSearch: '',
       webSpeechVoices: [],
+      speechPreviewBusy: false,
+      speechPreviewError: '',
       valueUnitMode: '',
       valueInitialForm: null,
     };
@@ -454,11 +446,11 @@ const WorkerConfigModal = {
       return this.normalizeHexColor(this.selectedWorkerColorOverride) || this.workerColorPreviewValue;
     },
     notificationSpeechEngine() {
-      return String(this.form.notification?.speech?.engine || 'kokoro');
+      return String(this.form.notification?.speech?.engine || 'paradee');
     },
     notificationVoiceOptions() {
       const engine = this.notificationSpeechEngine;
-      if (engine === 'kokoro') return KOKORO_VOICE_OPTIONS;
+      if (engine !== 'web-speech') return window.Paradee.voices;
       const options = [{ value: '', label: 'Browser default voice' }];
       for (const voice of this.webSpeechVoices || []) {
         const value = voice.voiceURI || voice.name;
@@ -563,9 +555,9 @@ const WorkerConfigModal = {
     },
     notificationSpeechHint() {
       const engine = this.notificationSpeechEngine;
-      if (engine === 'kokoro') return 'Kokoro runs locally and loads its model on first speech use.';
+      if (engine === 'paradee') return 'Paradee runs locally. Each voice loads on first use.';
       if (engine === 'web-speech') return 'Web Speech voices come from the browser or operating system.';
-      return 'Automatic uses Kokoro first, then browser speech if Kokoro cannot load.';
+      return 'Automatic uses Paradee first, then browser speech if Paradee cannot load.';
     },
     canPreviewNotificationSound() {
       return !!window.NotificationWorkers?.playSound && !!window.ambientAudio;
@@ -1073,7 +1065,7 @@ const WorkerConfigModal = {
                   <label class="form-label">
                     Engine
                     <select class="form-select" v-model="form.notification.speech.engine" @change="onNotificationSpeechEngineChange">
-                      <option value="kokoro">Kokoro</option>
+                      <option value="paradee">Paradee</option>
                       <option value="web-speech">Web Speech</option>
                       <option value="default">Automatic fallback</option>
                     </select>
@@ -1093,7 +1085,13 @@ const WorkerConfigModal = {
                     <input class="form-input" type="number" step="0.1" v-model.number="form.notification.speech.volume" min="0" max="1">
                   </label>
                 </div>
-                <span class="form-hint">{{ notificationSpeechHint }}</span>
+                <div class="form-row">
+                  <button type="button" class="btn btn-secondary" :disabled="speechPreviewBusy"
+                          @click="previewNotificationSpeech">
+                    {{ speechPreviewBusy ? 'Preparing or playing…' : 'Preview voice' }}
+                  </button>
+                  <span class="form-hint" role="status">{{ speechPreviewError || notificationSpeechHint }}</span>
+                </div>
               </div>
 
               <div class="notification-channel">
@@ -1656,8 +1654,8 @@ const WorkerConfigModal = {
     onNotificationSpeechEngineChange() {
       const speech = this.form.notification?.speech;
       if (!speech) return;
-      const valid = this.notificationVoiceOptions.some(option => option.value === speech.voice);
-      if (!valid) speech.voice = speech.engine === 'kokoro' ? 'af_heart' : '';
+      if (speech.engine === 'web-speech') speech.voice = '';
+      else if (!window.Paradee.voices.some(option => option.value === speech.voice)) speech.voice = 'heart_v3';
     },
     onValueUnitModeChange() {
       if (this.valueUnitMode === '__other__') {
@@ -1673,6 +1671,20 @@ const WorkerConfigModal = {
       if (!Object.prototype.hasOwnProperty.call(format, 'places')) format.places = null;
       if (!Object.prototype.hasOwnProperty.call(format, 'grouping')) format.grouping = true;
       if (format.kind === 'currency' && !format.symbol) format.symbol = '$';
+    },
+    async previewNotificationSpeech() {
+      this.speechPreviewBusy = true;
+      this.speechPreviewError = '';
+      try {
+        await window.NotificationWorkers.speak({
+          ...this.form.notification.speech,
+          text: 'Bullpen has three tickets ready for review.',
+        }, { slot: 'voice-preview' });
+      } catch (error) {
+        this.speechPreviewError = 'Voice preview failed. ' + error.message;
+      } finally {
+        this.speechPreviewBusy = false;
+      }
     },
     previewNotificationSound() {
       if (!this.canPreviewNotificationSound) return;

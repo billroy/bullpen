@@ -10,18 +10,6 @@
   const MAX_TOASTS = 20;
   const VISIBLE_TOASTS = 3;
   const GLOBAL_START_GAP_MS = 250;
-  const KOKORO_IMPORT_URL = 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js';
-  const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
-  const KOKORO_VOICES = [
-    { value: 'af_heart', label: 'Heart - US female' },
-    { value: 'af_bella', label: 'Bella - US female' },
-    { value: 'af_nicole', label: 'Nicole - US female' },
-    { value: 'am_michael', label: 'Michael - US male' },
-    { value: 'am_fenrir', label: 'Fenrir - US male' },
-    { value: 'bf_emma', label: 'Emma - UK female' },
-    { value: 'bm_george', label: 'George - UK male' },
-  ];
-
   const DEFAULT_FLAGS = {
     enabled: true,
     toasts: true,
@@ -98,21 +86,11 @@
     _speaking: false,
     _socket: null,
     _activeDeliveries: new Map(),
-    _kokoroTTS: null,
-    _kokoroLoading: null,
-    _kokoroStatus: 'not-loaded',
-    _kokoroError: '',
+    _paradeeModels: new Map(),
+    _speechGeneration: 0,
 
     getFlags() {
       return { ...this.flags };
-    },
-
-    getKokoroVoices() {
-      return KOKORO_VOICES.map(voice => ({ ...voice }));
-    },
-
-    getKokoroStatus() {
-      return { status: this._kokoroStatus, error: this._kokoroError };
     },
 
     setFlag(key, value) {
@@ -130,6 +108,7 @@
     },
 
     stopSpeech() {
+      this._speechGeneration++;
       for (const item of this._speechQueue.splice(0)) {
         try { item.resolve?.(); } catch (_err) {}
       }
@@ -139,6 +118,7 @@
       } catch (_err) {}
       try {
         this._currentAudio?.pause?.();
+        this._currentAudio?.onended?.();
       } catch (_err) {}
       this._currentAudio = null;
       try {
@@ -363,94 +343,68 @@
       this._speechQueue = this._speechQueue.filter(item => item.workerKey !== workerKey);
       const promise = new Promise((resolve, reject) => {
         this._speechQueue.push({ speech, workerKey, resolve, reject });
-        this._speechQueue = this._speechQueue.slice(-3);
+        if (this._speechQueue.length > 3) this._speechQueue.shift().resolve();
         this._drainSpeech();
       });
       return promise;
     },
 
-    _drainSpeech() {
+    async _drainSpeech() {
       if (this._speaking || !this._speechQueue.length) return;
-      const next = this._speechQueue.shift();
-      const engine = String(next.speech.engine || 'kokoro').toLowerCase();
+      const { speech, resolve, reject } = this._speechQueue.shift();
+      const generation = this._speechGeneration;
       this._speaking = true;
-      if (engine === 'kokoro') {
-        this._speakKokoro(next.speech)
-          .then(() => next.resolve?.())
-          .catch(err => {
-            this._kokoroError = err?.message || String(err || 'Kokoro speech failed');
-            this._kokoroStatus = 'failed';
-            console.warn('Notification worker Kokoro speech failed:', err);
-            next.reject?.(err);
-          })
-          .finally(() => {
-            this._speaking = false;
-            this._drainSpeech();
-          });
-        return;
-      }
-      if (engine === 'default') {
-        this._speakKokoro(next.speech)
-          .catch(() => this._speakWebSpeechPromise(next.speech))
-          .then(() => next.resolve?.())
-          .catch(err => next.reject?.(err))
-          .finally(() => {
-            this._speaking = false;
-            this._drainSpeech();
-          });
-        return;
-      }
-      const spoken = this._speakWebSpeech(next.speech, () => {
-        next.resolve?.();
-        this._speaking = false;
-        this._drainSpeech();
-      });
-      if (!spoken) {
-        next.reject?.(new Error('Web Speech is unavailable'));
-        this._speaking = false;
-        this._drainSpeech();
+      try {
+        if (speech.engine === 'web-speech') {
+          await this._speakWebSpeechPromise(speech);
+        } else {
+          try {
+            await this._speakParadee(speech, generation);
+          } catch (err) {
+            if (speech.engine !== 'default') throw err;
+            if (generation === this._speechGeneration) {
+              await this._speakWebSpeechPromise({ ...speech, voice: '' });
+            }
+          }
+        }
+        resolve();
+      } catch (err) {
+        reject(err);
+      } finally {
+        if (generation === this._speechGeneration) {
+          this._speaking = false;
+          this._drainSpeech();
+        }
       }
     },
 
-    async loadKokoro() {
-      if (this._kokoroTTS) return this._kokoroTTS;
-      if (this._kokoroLoading) return this._kokoroLoading;
-      this._kokoroStatus = 'loading';
-      this._kokoroError = '';
-      this._kokoroLoading = (async () => {
-        const module = typeof window.BULLPEN_KOKORO_LOADER === 'function'
-          ? await window.BULLPEN_KOKORO_LOADER()
-          : await import(window.BULLPEN_KOKORO_IMPORT_URL || KOKORO_IMPORT_URL);
-        const KokoroTTS = module.KokoroTTS;
-        if (!KokoroTTS?.from_pretrained) throw new Error('KokoroTTS loader is unavailable');
-        const device = navigator.gpu ? 'webgpu' : 'wasm';
-        const dtype = device === 'webgpu' ? 'fp32' : 'q8';
-        const tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, { dtype, device });
-        this._kokoroTTS = tts;
-        this._kokoroStatus = 'ready';
-        this._kokoroLoading = null;
-        return tts;
-      })().catch(err => {
-        this._kokoroLoading = null;
-        this._kokoroStatus = 'failed';
-        this._kokoroError = err?.message || String(err || 'Kokoro load failed');
+    async loadParadee(id) {
+      const { voices, load } = window.Paradee;
+      const voice = voices.find(item => item.value === id) || voices[0];
+      // Keep two recent models warm without retaining eleven WASM heaps.
+      const cache = this._paradeeModels;
+      const pending = cache.get(voice.value) || load(voice);
+      cache.delete(voice.value);
+      cache.set(voice.value, pending);
+      if (cache.size > 2) cache.delete(cache.keys().next().value);
+      try {
+        return await pending;
+      } catch (err) {
+        if (cache.get(voice.value) === pending) cache.delete(voice.value);
         throw err;
-      });
-      return this._kokoroLoading;
+      }
     },
 
-    async _speakKokoro(speech) {
-      const tts = await this.loadKokoro();
-      const options = {};
-      options.voice = KOKORO_VOICES.some(item => item.value === speech.voice) ? speech.voice : 'af_heart';
-      const result = await tts.generate(String(speech.text || ''), options);
-      const blob = typeof result?.toBlob === 'function' ? result.toBlob() : result;
-      if (!blob) throw new Error('Kokoro did not return audio');
-      const url = URL.createObjectURL(blob);
+    async _speakParadee(speech, generation) {
+      const tts = await this.loadParadee(speech.voice);
+      if (generation !== this._speechGeneration) return;
+      const samples = await tts.synth(String(speech.text || ''));
+      if (generation !== this._speechGeneration) return;
+      const url = URL.createObjectURL(window.Paradee.wav(samples, tts.sampleRate));
       try {
         await this._playGeneratedAudio(url, speech);
       } finally {
-        try { URL.revokeObjectURL(url); } catch (_err) {}
+        URL.revokeObjectURL(url);
       }
     },
 
@@ -475,7 +429,7 @@
           finish(resolve);
         };
         audio.onerror = () => {
-          finish(() => reject(new Error('Generated Kokoro audio could not play')));
+          finish(() => reject(new Error('Generated Paradee audio could not play')));
         };
         try {
           const playResult = audio.play();
@@ -581,5 +535,4 @@
 
   window.NotificationWorkers = NotificationWorkers;
   window.NOTIFICATION_WORKER_FLAGS_DEFAULTS = { ...DEFAULT_FLAGS };
-  window.NOTIFICATION_WORKER_KOKORO_VOICES = KOKORO_VOICES.map(voice => ({ ...voice }));
 })();

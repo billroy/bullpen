@@ -30,15 +30,10 @@ VALUE_TRIGGER_WORKER_TYPES = {"ai", "shell", "notification"}
 VALUE_TRIGGER_SCOPES = {"any", "name", "coord"}
 VALUE_TRIGGER_CONDITION_OPERATORS = {"any", "contains", "<", "<=", "==", ">", ">="}
 NOTIFICATION_TOAST_VARIANTS = {"stage", "success", "warning", "error"}
-NOTIFICATION_SPEECH_ENGINES = {"default", "web-speech", "kokoro"}
-NOTIFICATION_KOKORO_VOICES = {
-    "af_heart",
-    "af_bella",
-    "af_nicole",
-    "am_michael",
-    "am_fenrir",
-    "bf_emma",
-    "bm_george",
+NOTIFICATION_SPEECH_ENGINES = {"default", "web-speech", "paradee"}
+NOTIFICATION_PARADEE_VOICES = {
+    "heart_v3", "heart_v4", "wren", "everly", "hadley", "bryony",
+    "maeve", "miles", "trevor", "edwin", "hugh",
 }
 NOTIFICATION_SOUND_EFFECTS = {
     "toast",
@@ -88,8 +83,8 @@ DEFAULT_NOTIFICATION_CONFIG = {
     "speech": {
         "enabled": False,
         "template": "{ticket.title} is ready.",
-        "voice": "af_heart",
-        "engine": "kokoro",
+        "voice": "heart_v3",
+        "engine": "paradee",
         "rate": 1.0,
         "volume": 1.0,
     },
@@ -429,8 +424,8 @@ def _normalize_notification_config(raw):
     engine = str(speech.get("engine") or defaults["speech"]["engine"]).strip().lower()
     out["speech"]["engine"] = engine if engine in NOTIFICATION_SPEECH_ENGINES else defaults["speech"]["engine"]
     voice = str(speech.get("voice") or "").strip()[:200]
-    if out["speech"]["engine"] == "kokoro":
-        out["speech"]["voice"] = voice if voice in NOTIFICATION_KOKORO_VOICES else defaults["speech"]["voice"]
+    if out["speech"]["engine"] in {"paradee", "default"}:
+        out["speech"]["voice"] = voice if voice in NOTIFICATION_PARADEE_VOICES else defaults["speech"]["voice"]
     else:
         out["speech"]["voice"] = voice
     out["speech"]["rate"] = _clamp_float(speech.get("rate"), defaults["speech"]["rate"], 0.5, 2.0)

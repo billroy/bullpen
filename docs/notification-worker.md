@@ -48,7 +48,7 @@ guarantee that an operator heard or saw the notification.
 - No user-uploaded sound packs in v1.
 - No per-ticket modification by default beyond normal status/assignment
   transitions.
-- No server-side TTS service in v1. Browser-native speech and Kokoro.js cover
+- No server-side TTS service in v1. Browser-native speech and Paradee cover
   the first implementation.
 
 ---
@@ -139,8 +139,8 @@ Store channel configuration under a single type-specific `notification` object:
   "speech": {
     "enabled": false,
     "template": "{ticket.title} is ready.",
-    "voice": "",
-    "engine": "default",
+    "voice": "heart_v3",
+    "engine": "paradee",
     "rate": 1.0,
     "volume": 1.0
   },
@@ -347,8 +347,8 @@ Payload:
     "speech": {
       "enabled": false,
       "text": "",
-      "voice": "",
-      "engine": "default",
+      "voice": "heart_v3",
+      "engine": "paradee",
       "rate": 1.0,
       "volume": 1.0
     },
@@ -455,40 +455,14 @@ Speech is optional and client-side in v1.
 
 ### Engines
 
-Supported engines:
+The notification worker and MCP `speak_text` use the same browser runtime.
 
-1. `default`: use Web Speech API when available.
-2. `web-speech`: explicit Web Speech API.
-3. `kokoro`: use Kokoro.js when available and loaded.
+- `paradee` (the default) generates local English speech. Heart v3 is the default voice.
+- `default` tries the selected Paradee voice and falls back to the browser's default voice on failure.
+- `web-speech` accepts a browser voice name or URI and skips all Paradee downloads.
 
-The default should be Web Speech API because it requires no model download and
-works well enough for short operator feedback. Kokoro is the higher-quality
-local model path.
-
-### Kokoro.js
-
-Kokoro.js behavior:
-
-- Lazy-load on first use or when the user clicks "Load Kokoro" in the audio
-  control panel.
-- Show first-time download state clearly in the audio menu, including rough
-  size and progress when available.
-- Cache model assets using the browser's normal cache/IndexedDB behavior used
-  by the library.
-- Expose available voices in the audio control panel.
-- Let a worker choose "global default voice" or an explicit Kokoro voice.
-- If Kokoro is not supported or fails to load, fall back to Web Speech API when
-  the worker's engine is `default`; otherwise skip speech and mark the engine
-  status as unavailable in the audio menu.
-
-Initial Kokoro voice list can mirror `static/tts-playground.html`:
-
-```text
-af_heart, af_bella, af_nicole, am_michael, am_fenrir, bf_emma, bm_george
-```
-
-Do not auto-download Kokoro on page load. The first-time model download is too
-large to surprise the user.
+Use **Preview voice** in the worker form to hear the selected voice at the configured rate and volume.
+See [speech generation](speech-generation.md) for voice IDs, MCP examples and deployment details.
 
 ### Speech Queueing
 
@@ -619,13 +593,9 @@ Extend the existing audio dropdown with:
 - Notification workers master toggle.
 - Speech master toggle.
 - Stop speech button.
-- Default speech engine selector.
-- Web Speech voice selector when voices are available.
-- Kokoro model status and Load button.
-- Kokoro voice selector when loaded.
 - Screen flash enable/disable toggle.
 
-This is also where first-time Kokoro download progress belongs.
+Configure the engine and voice in each notification worker.
 
 ---
 
@@ -691,26 +661,9 @@ Tests:
 
 ### Phase 2: Speech
 
-Status: partially implemented. Web Speech API support is included in the
-client runtime; Kokoro.js lazy loading remains pending.
-
-Frontend:
-
-- Add Web Speech API support to `static/notification-worker.js`.
-- Add global speech controls to the audio menu.
-- Add voice selector and settings persistence in `localStorage`.
-- Add Kokoro.js lazy loader using the playground as the implementation
-  reference.
-- Add Kokoro load/progress/status UI.
-- Add fallback behavior from `default` to Web Speech API.
-
-Tests:
-
-- Unit-test speech queue policy where feasible.
-- Frontend smoke test that receiving `notification:fire` calls the speech
-  runtime when speech is enabled.
-- Manual QA across Chrome/Safari/Firefox for Web Speech voice enumeration.
-- Manual QA for Kokoro first-load, cached reload, unsupported-browser fallback.
+The browser runtime supports Paradee, Web Speech and automatic fallback.
+The worker form includes a voice selector and preview. The playground at
+`/tts-playground.html` compares Heart v3, Heart v4 and a third selected voice.
 
 ### Phase 3: Hardening and Polish
 
@@ -738,8 +691,8 @@ Status: pending.
 - A burst of notifications cannot create unbounded visible toasts, sounds,
   speech, or flash effects.
 - Flash respects reduced-motion preferences and hard safety caps.
-- Speech works through Web Speech API without downloading Kokoro.
-- Kokoro does not download until explicit load or first selected use.
+- Speech works through Web Speech API without downloading Paradee.
+- Paradee does not download until explicit load or first selected use.
 - Unknown or unsupported client delivery failures do not block tickets.
 - Existing AI, Shell, Service, and Marker workers keep their behavior.
 
@@ -756,12 +709,9 @@ unattended worker chains fragile. If guaranteed human acknowledgement becomes a
 requirement, add a separate "Approval" or "Acknowledge" worker rather than
 overloading Notification.
 
-### R2: Kokoro first-load cost needs explicit consent
+### R2. Voice downloads
 
-The original note suggested automatic first-time Kokoro model download. The
-current spec changes that to lazy/explicit load because the model is large
-enough to surprise users and may be a poor fit on some browsers. Web Speech API
-should be the no-download default, with Kokoro as an opt-in quality upgrade.
+Each browser loads a voice on first use. Choose Web Speech to avoid model downloads.
 
 ### R3: Sound-effect library is enough for v1
 

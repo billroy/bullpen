@@ -105,7 +105,7 @@ from server.validation import (
     validate_terminal_input, validate_terminal_size,
 )
 from server.worker_types import (
-    NOTIFICATION_KOKORO_VOICES,
+    NOTIFICATION_PARADEE_VOICES,
     NOTIFICATION_SPEECH_ENGINES,
     ViewerContext,
     copy_worker_slot,
@@ -300,13 +300,15 @@ def _normalize_direct_speech_payload(data):
         raise ValidationError("notification:speak requires text")
     text = text[:_MAX_NOTIFICATION_SPEECH_TEXT_LENGTH]
 
-    engine = str((data or {}).get("engine") or "kokoro").strip().lower()
+    engine = str((data or {}).get("engine") or "paradee").strip().lower()
     if engine not in NOTIFICATION_SPEECH_ENGINES:
         raise ValidationError(f"Invalid speech engine: {engine}")
 
     voice = str((data or {}).get("voice") or "").strip()[:200]
-    if engine == "kokoro" and voice and voice not in NOTIFICATION_KOKORO_VOICES:
-        raise ValidationError(f"Invalid Kokoro voice: {voice}")
+    if engine in {"paradee", "default"}:
+        voice = voice or "heart_v3"
+        if voice not in NOTIFICATION_PARADEE_VOICES:
+            raise ValidationError(f"Invalid Paradee voice: {voice}")
 
     created_at = _now_iso()
     return {

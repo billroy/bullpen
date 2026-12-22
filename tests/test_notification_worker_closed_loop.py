@@ -26,7 +26,7 @@ def _node_modal_payload():
 
 def _node_runtime_payload():
     result = subprocess.run(
-        ["node", str(ROOT / "tests/js/notification_runtime_kokoro.js")],
+        ["node", str(ROOT / "tests/js/notification_runtime_paradee.js")],
         cwd=ROOT,
         check=True,
         capture_output=True,
@@ -131,8 +131,8 @@ def test_notification_dialog_controls_round_trip_through_worker_configure():
         assert notification["speech"] == {
             "enabled": True,
             "template": "Speak {ticket.priority} {ticket.title}",
-            "engine": "kokoro",
-            "voice": "af_bella",
+            "engine": "paradee",
+            "voice": "everly",
             "rate": 1.4,
             "volume": 0.6,
         }
@@ -163,13 +163,13 @@ def test_notification_dialog_controls_round_trip_through_worker_configure():
         tmp.cleanup()
 
 
-def test_notification_runtime_uses_kokoro_for_kokoro_engine():
+def test_notification_runtime_uses_paradee_for_paradee_engine():
     payload = _node_runtime_payload()
 
-    assert payload["imports"] == ["test-loader"]
-    assert payload["generated"][0]["opts"]["voice"] == "af_bella"
-    assert payload["generated"][1]["opts"]["voice"] == "af_heart"
-    assert payload["webSpeech"] == []
+    assert payload["imports"] == ["everly", "heart_v3"]
+    assert payload["generated"][0]["opts"]["voice"] == "everly"
+    assert payload["generated"][1]["opts"]["voice"] == "heart_v3"
+    assert payload["webSpeech"] == ["Test recovery"]
 
 
 def test_notification_worker_manual_start_fires_notification_and_routes_ticket():
@@ -212,8 +212,8 @@ def test_notification_worker_manual_start_fires_notification_and_routes_ticket()
         assert fired["channels"]["toast"]["variant"] == "warning"
         assert fired["channels"]["speech"]["enabled"] is True
         assert fired["channels"]["speech"]["text"] == "Speak urgent Manual notification ticket"
-        assert fired["channels"]["speech"]["engine"] == "kokoro"
-        assert fired["channels"]["speech"]["voice"] == "af_bella"
+        assert fired["channels"]["speech"]["engine"] == "paradee"
+        assert fired["channels"]["speech"]["voice"] == "everly"
         assert fired["channels"]["sound"]["effect"] == "warning"
         assert fired["channels"]["flash"]["sequence"] == [{"color": "#00ff88", "duration_ms": 220}]
         assert fired["policy"]["cooldown_ms"] == 2500
@@ -247,7 +247,7 @@ def test_notification_worker_speech_template_can_reference_value_worker():
 
         notification = {
             "toast": {"enabled": False, "template": "{ticket.title}", "variant": "stage", "duration_ms": 1000},
-            "speech": {"enabled": True, "template": "Direction {direction}", "engine": "kokoro", "voice": "af_heart", "rate": 1, "volume": 1},
+            "speech": {"enabled": True, "template": "Direction {direction}", "engine": "paradee", "voice": "heart_v3", "rate": 1, "volume": 1},
             "sound": {"enabled": False, "effect": "done", "repeat_count": 1, "gap_ms": 250, "volume": 1},
             "flash": {"enabled": False, "sequence": [], "opacity": 0.35},
             "policy": {"cooldown_ms": 0, "dedupe_window_ms": 0},
@@ -307,7 +307,7 @@ def test_notification_worker_speech_template_can_reference_value_trigger_metadat
 
         notification = {
             "toast": {"enabled": False, "template": "{ticket.title}", "variant": "stage", "duration_ms": 1000},
-            "speech": {"enabled": True, "template": "{ticket.value_trigger.new_value}", "engine": "kokoro", "voice": "af_heart", "rate": 1, "volume": 1},
+            "speech": {"enabled": True, "template": "{ticket.value_trigger.new_value}", "engine": "paradee", "voice": "heart_v3", "rate": 1, "volume": 1},
             "sound": {"enabled": False, "effect": "done", "repeat_count": 1, "gap_ms": 250, "volume": 1},
             "flash": {"enabled": False, "sequence": [], "opacity": 0.35},
             "policy": {"cooldown_ms": 0, "dedupe_window_ms": 0},
@@ -458,7 +458,7 @@ def test_notification_pass_loop_waits_for_completion_and_pause_stops_advance():
     try:
         speech_only = {
             "toast": {"enabled": False, "template": "{ticket.title}", "variant": "stage", "duration_ms": 1000},
-            "speech": {"enabled": True, "template": "Speak {worker.name}", "engine": "kokoro", "voice": "af_heart", "rate": 1, "volume": 1},
+            "speech": {"enabled": True, "template": "Speak {worker.name}", "engine": "paradee", "voice": "heart_v3", "rate": 1, "volume": 1},
             "sound": {"enabled": False, "effect": "done", "repeat_count": 1, "gap_ms": 250, "volume": 1},
             "flash": {"enabled": False, "sequence": [], "opacity": 0.35},
             "policy": {"cooldown_ms": 0, "dedupe_window_ms": 0},
@@ -522,7 +522,7 @@ def test_notification_stop_line_cancels_pending_completion_before_handoff():
     try:
         speech_only = {
             "toast": {"enabled": False, "template": "{ticket.title}", "variant": "stage", "duration_ms": 1000},
-            "speech": {"enabled": True, "template": "Speak {worker.name}", "engine": "kokoro", "voice": "af_heart", "rate": 1, "volume": 1},
+            "speech": {"enabled": True, "template": "Speak {worker.name}", "engine": "paradee", "voice": "heart_v3", "rate": 1, "volume": 1},
             "sound": {"enabled": False, "effect": "done", "repeat_count": 1, "gap_ms": 250, "volume": 1},
             "flash": {"enabled": False, "sequence": [], "opacity": 0.35},
             "policy": {"cooldown_ms": 0, "dedupe_window_ms": 0},
@@ -594,7 +594,7 @@ def test_notification_delivery_timeout_blocks_when_browser_does_not_ack(monkeypa
     try:
         speech_only = {
             "toast": {"enabled": False, "template": "{ticket.title}", "variant": "stage", "duration_ms": 1000},
-            "speech": {"enabled": True, "template": "Speak {worker.name}", "engine": "kokoro", "voice": "af_heart", "rate": 1, "volume": 1},
+            "speech": {"enabled": True, "template": "Speak {worker.name}", "engine": "paradee", "voice": "heart_v3", "rate": 1, "volume": 1},
             "sound": {"enabled": False, "effect": "done", "repeat_count": 1, "gap_ms": 250, "volume": 1},
             "flash": {"enabled": False, "sequence": [], "opacity": 0.35},
             "policy": {"cooldown_ms": 0, "dedupe_window_ms": 0},

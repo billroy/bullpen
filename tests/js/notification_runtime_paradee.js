@@ -69,7 +69,6 @@ const context = {
     body: { appendChild() {} },
   },
   window: {
-    BULLPEN_KOKORO_IMPORT_URL: 'mock:kokoro',
     speechSynthesis: {
       getVoices: () => [{ name: 'Samantha', voiceURI: 'samantha-uri', lang: 'en-US' }],
       speak: (utterance) => {
@@ -100,20 +99,19 @@ context.window.navigator = context.navigator;
 context.window.Audio = FakeAudio;
 context.window.URL = context.URL;
 context.window.SpeechSynthesisUtterance = SpeechSynthesisUtterance;
-context.window.BULLPEN_KOKORO_LOADER = async () => {
-  calls.imports.push('test-loader');
-  return {
-    KokoroTTS: {
-      from_pretrained: async (model, options) => ({
-        model,
-        options,
-        generate: async (text, opts) => {
-          calls.generated.push({ text, opts, model, options });
-          return { toBlob: () => ({ id: `${opts.voice}:${text}` }) };
-        },
-      }),
-    },
-  };
+context.window.Paradee = {
+  voices: [{ value: 'heart_v3' }, { value: 'everly' }],
+  async load({ value: voice }) {
+    calls.imports.push(voice);
+    return {
+      sampleRate: 24000,
+      async synth(text) {
+        calls.generated.push({ text, opts: { voice } });
+        return { id: voice + text };
+      },
+    };
+  },
+  wav: samples => samples,
 };
 
 vm.createContext(context);
@@ -133,29 +131,26 @@ async function waitFor(predicate, timeoutMs = 1000) {
 (async () => {
   runtime.speak({
     enabled: true,
-    engine: 'kokoro',
-    voice: 'af_bella',
-    text: 'Kokoro should speak this',
+    engine: 'paradee',
+    voice: 'everly',
+    text: 'Paradee should speak this',
     rate: 1.2,
     volume: 0.42,
   }, {
     slot: 3,
-    worker: { name: 'Kokoro Notify' },
+    worker: { name: 'Paradee Notify' },
   });
 
   await waitFor(() => calls.generated.length === 1 && calls.played.length === 1 && calls.ducks.length === 2);
 
-  if (calls.imports[0] !== 'test-loader') {
-    throw new Error(`Expected Kokoro import, got ${calls.imports[0]}`);
+  if (calls.imports[0] !== 'everly') {
+    throw new Error(`Expected Paradee import, got ${calls.imports[0]}`);
   }
-  if (calls.generated[0].text !== 'Kokoro should speak this') {
-    throw new Error('Kokoro did not receive rendered speech text');
+  if (calls.generated[0].text !== 'Paradee should speak this') {
+    throw new Error('Paradee did not receive rendered speech text');
   }
-  if (calls.generated[0].opts.voice !== 'af_bella') {
-    throw new Error(`Expected selected Kokoro voice af_bella, got ${calls.generated[0].opts.voice}`);
-  }
-  if (calls.generated[0].options.device !== 'wasm' || calls.generated[0].options.dtype !== 'q8') {
-    throw new Error('Kokoro loader did not use the expected WASM fallback options');
+  if (calls.generated[0].opts.voice !== 'everly') {
+    throw new Error(`Expected selected Paradee voice everly, got ${calls.generated[0].opts.voice}`);
   }
   if (calls.played[0].volume !== 0.42) {
     throw new Error(`Expected generated audio volume 0.42, got ${calls.played[0].volume}`);
@@ -164,10 +159,7 @@ async function waitFor(predicate, timeoutMs = 1000) {
     throw new Error(`Expected generated audio playbackRate 1.2, got ${calls.played[0].playbackRate}`);
   }
   if (calls.webSpeech.length) {
-    throw new Error('Kokoro engine unexpectedly used Web Speech');
-  }
-  if (runtime.getKokoroStatus().status !== 'ready') {
-    throw new Error(`Expected Kokoro ready status, got ${runtime.getKokoroStatus().status}`);
+    throw new Error('Paradee engine unexpectedly used Web Speech');
   }
   if (calls.ducks[0].type !== 'hold' || calls.ducks[0].depth !== 6 || calls.ducks[1].type !== 'release') {
     throw new Error('Generated speech did not duck and restore ambient audio');
@@ -175,18 +167,18 @@ async function waitFor(predicate, timeoutMs = 1000) {
 
   runtime.speak({
     enabled: true,
-    engine: 'kokoro',
+    engine: 'paradee',
     voice: 'not-real',
     text: 'Fallback voice',
     volume: 1,
   }, {
     slot: 3,
-    worker: { name: 'Kokoro Notify' },
+    worker: { name: 'Paradee Notify' },
   });
 
   await waitFor(() => calls.generated.length === 2 && calls.ducks.length === 4);
-  if (calls.generated[1].opts.voice !== 'af_heart') {
-    throw new Error(`Expected invalid Kokoro voice to fall back to af_heart, got ${calls.generated[1].opts.voice}`);
+  if (calls.generated[1].opts.voice !== 'heart_v3') {
+    throw new Error(`Expected invalid Paradee voice to fall back to heart_v3, got ${calls.generated[1].opts.voice}`);
   }
 
   const handlers = {};
@@ -199,7 +191,7 @@ async function waitFor(predicate, timeoutMs = 1000) {
     id: 'delivery-1',
     workspaceId: 'ws-test',
     slot: 7,
-    worker: { name: 'Kokoro Notify' },
+    worker: { name: 'Paradee Notify' },
     ticket: { id: 'ticket-1', title: 'Ticket 1' },
     channels: {
       toast: { enabled: false },
@@ -207,8 +199,8 @@ async function waitFor(predicate, timeoutMs = 1000) {
       flash: { enabled: false },
       speech: {
         enabled: true,
-        engine: 'kokoro',
-        voice: 'af_bella',
+        engine: 'paradee',
+        voice: 'everly',
         text: 'Delivery handshake',
         rate: 1,
         volume: 1,
@@ -255,6 +247,23 @@ async function waitFor(predicate, timeoutMs = 1000) {
     throw new Error('Toast/sound/flash-only delivery did not complete immediately');
   }
 
+  const assert = require('node:assert/strict');
+  const speech = { engine: 'paradee', voice: 'heart_v4', text: 'Test recovery' };
+  context.window.Paradee.voices.push({ value: 'heart_v4' });
+  context.window.Paradee.load = async () => { throw new Error('Voice unavailable'); };
+  await assert.rejects(runtime.speak(speech, { slot: 4 }), /Voice unavailable/);
+  assert.deepEqual(calls.webSpeech, []);
+  await runtime.speak({ ...speech, engine: 'default' }, { slot: 4 });
+  assert.deepEqual(calls.webSpeech, ['Test recovery']);
+
+  let finishLoad;
+  context.window.Paradee.load = () => new Promise(resolve => { finishLoad = resolve; });
+  const pending = runtime.speak(speech, { slot: 4 });
+  runtime.stopSpeech();
+  finishLoad({ synth: () => assert.fail('Cancelled load must not speak') });
+  await pending;
+  assert.equal(calls.played.length, 3);
+  assert.equal(calls.revoked.length, 3);
   process.stdout.write(JSON.stringify(calls, null, 2));
 })().catch(err => {
   console.error(err);

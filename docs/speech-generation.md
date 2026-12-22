@@ -1,16 +1,42 @@
 # Speech Generation for Bullpen
 
-**Date:** May 2026  
-**Purpose:** Evaluate text-to-speech options for two use cases: (1) worker speech output during workflow execution, and (2) an MCP tool endpoint for triggering synthesis.
+## Notification workers and MCP
 
----
+Enable Speech in the notification worker, choose a voice and click **Preview voice**.
+Both workers and MCP `speak_text` send text to connected Bullpen browsers over Socket.IO.
+Each client generates 24 kHz mono audio locally and applies its own speech settings.
+A successful MCP response confirms dispatch. Playback requires an active client with
+speech enabled and permission to play audio.
 
-## Summary
+Example arguments for `speak_text`
 
-| Scenario | Recommended | Rationale |
-|----------|-------------|-----------|
-| Local / production Linux (no GPU) | **Kokoro-82M** | Sub-300ms on CPU, Apache 2.0, tiny footprint |
-| Local / macOS dev | **`say` command** | Zero deps; swap for Kokoro if quality matters |
+```json
+{"text": "Pull request 142 is ready.", "engine": "paradee", "voice": "heart_v4", "rate": 1.1, "volume": 0.8}
+```
+
+Omit the engine and voice to use Paradee Heart v3. Select `default` for automatic
+Web Speech fallback or `web-speech` for a system voice. Rate ranges from 0.5 to 2.
+Volume ranges from 0 to 1.
+
+| Voice IDs | Accent | Model size per voice |
+|---|---|---|
+| `heart_v3`, `heart_v4` | US | 930 KB, 578 KB |
+| `wren`, `everly`, `hadley`, `miles`, `trevor` | US | 4.8 MB |
+| `bryony`, `maeve`, `edwin`, `hugh` | UK | 4.8 MB or 5.9 MB for Edwin |
+
+Compare voices at `/tts-playground.html`. Bullpen serves [Mesmer's Paradee](https://mesmer.tools/free-tools/tts-generator)
+assets from `static/vendor/paradee`. Heart uses pdn v3. The other nine voices use the
+Phonon decoder with the same compact English pronunciation dictionary. The browser
+needs WebAssembly SIMD and gzip decompression for the compressed voices. The worker
+caches two recent models in memory. No cloud API key or GPU is required.
+
+To check the vendored files, run `shasum -a 256 -c SHA256SUMS` inside
+`static/vendor/paradee`. Preserve the license and attribution files when distributing.
+
+## Other options evaluated in May 2026
+
+| Scenario | Candidate | Rationale |
+|----------|-----------|-----------|
 | Cloud / lowest latency | **Cartesia Sonic-3** | 40ms TTFA; websocket streaming |
 | Cloud / best naturalness | **ElevenLabs Flash v2.5** | 75ms TTFA; highest quality scores |
 | Voice cloning required | **Coqui XTTS-v2** or **F5-TTS** | Both clone from short samples |
@@ -20,20 +46,6 @@
 
 ## Local / Offline Options
 
-### Kokoro-82M ★ Recommended
-
-An 82M-parameter neural TTS model released in early 2025, built on StyleTTS2/ISTFTNet. The defining characteristic is speed: it runs at RTF ~0.45–0.51 on CPU, meaning a typical 10-word sentence generates in under 300ms without any GPU. It trades voice variety and cloning for raw throughput.
-
-- **Quality:** Wins ~44% of head-to-head comparisons on TTS Arena V2; prosody sounds natural, not robotic.
-- **Latency:** <300ms CPU; ~100ms GPU.
-- **Python:** HuggingFace model card + community FastAPI wrapper (`ghcr.io/remsky/kokoro-fastapi-gpu`); works with `transformers`.
-- **License:** Apache 2.0 — no commercial restrictions.
-- **Weaknesses:** English-only; no voice cloning; newer model with a shorter production track record.
-
-**Why it wins for Bullpen production:** Workers need low-latency audio without requiring a GPU-equipped server. Kokoro is the only local model that reliably hits <300ms on CPU hardware.
-
----
-
 ### macOS `say` (dev only)
 
 Apple's built-in TTS via Core Speech. Available via subprocess or `pyttsx3` (which wraps `NSSpeechSynthesizer`). Zero dependencies, zero cost, fast (<100ms). The Neural voices (`Siri` variants) are genuinely good.
@@ -42,7 +54,6 @@ Apple's built-in TTS via Core Speech. Available via subprocess or `pyttsx3` (whi
 - **Python:** `subprocess.run(["say", text])` or `pyttsx3`.
 - **Weaknesses:** macOS-only. Not usable on Linux production. Limited customization.
 
-Use for dev iteration; ship Kokoro to Linux.
 
 ---
 
@@ -68,7 +79,7 @@ ONNX-optimized TTS from NVIDIA, designed for edge/embedded devices (Raspberry Pi
 - **Latency:** 1–3s depending on quality tier; works on low-power hardware.
 - **Python:** `pip install piper-onnx`; also CLI-friendly.
 - **License:** Open-source, permissive.
-- **Weaknesses:** No voice cloning; not faster than Kokoro on capable hardware.
+- **Weaknesses:** No voice cloning.
 
 Good fit for constrained/embedded deployments. Less relevant if the server is anything modern.
 
@@ -224,57 +235,8 @@ Relevant if Bullpen workers start doing speech-to-text too. Not the right choice
 
 | Model | CPU latency | GPU latency | VRAM | Voice clone | License |
 |-------|-------------|-------------|------|-------------|---------|
-| Kokoro-82M | **<300ms** | ~100ms | <2GB | No | Apache 2.0 |
 | Piper | 1–3s | Low | 1–2GB | No | Permissive |
 | Coqui XTTS-v2 | 1–5s | ~200ms | 4–6GB | Yes | MPL 2.0 |
 | F5-TTS | High | 5–8×RT | 4–8GB | Yes | Open |
 | StyleTTS2 | 5–10s | ~500ms | 6–8GB | Yes | Mixed |
 | Bark | Very high | 2–5s | 8–10GB | No | Open |
-
----
-
-## Architecture Recommendations
-
-### For worker speech output
-
-Workers should call a thin local TTS service rather than shelling out directly. This keeps the model loaded in memory across calls (no cold-start penalty) and lets you swap implementations without touching worker code.
-
-```
-Worker → HTTP POST /speak {text, voice?} → TTS service → plays audio / returns bytes
-```
-
-For macOS dev, the service wraps `say`. For Linux production, it wraps Kokoro. The interface is identical.
-
-### For the MCP tool endpoint
-
-The MCP tool synthesizes speech on demand. Latency is the primary concern here because the caller is blocked. Two viable paths:
-
-1. **Local (Kokoro):** Model stays loaded; responses in <300ms on CPU. Completely offline.
-2. **Cloud (Cartesia or ElevenLabs):** 40–75ms TTFA; higher quality; requires API key and network.
-
-A clean implementation supports both, selected by config:
-
-```python
-TTS_BACKEND=kokoro   # or: elevenlabs, cartesia, say
-TTS_API_KEY=...      # only used for cloud backends
-```
-
-### Audio delivery
-
-Workers running in microsandboxes can't directly play audio on the host. Options:
-
-- **Return audio bytes** from the MCP tool (base64-encoded WAV or MP3); the host-side MCP handler plays it via `afplay` / `aplay`.
-- **Emit a Socket.IO event** with the audio payload to the browser; the frontend plays it via Web Audio API.
-- **Write to a named pipe or tmp file** that a local player process is watching.
-
-The Socket.IO approach integrates most naturally with Bullpen's existing event system and lets the browser display a visual indicator alongside the audio.
-
----
-
-## Recommended Next Steps
-
-1. **Start with `say` on macOS** — wire up a `/speak` endpoint using subprocess. Zero deps, proves the plumbing.
-2. **Add Kokoro as the Linux backend** — same interface, swap in production.
-3. **Expose an MCP tool** (`tts`) that POSTs to the local TTS service and returns success/audio bytes.
-4. **Add a Cloud backend config** (Cartesia or ElevenLabs) for higher quality on demand, gated by env var.
-5. **Stream to browser via Socket.IO** so workers can emit speech visible in the UI.

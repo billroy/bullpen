@@ -515,30 +515,39 @@ def test_direct_speech_payload_normalizes_defaults_and_voice():
     assert payload["ephemeral"] is True
     speech = payload["channels"]["speech"]
     assert speech["text"] == "Hello Bullpen"
-    assert speech["engine"] == "kokoro"
-    assert speech["voice"] == ""
+    assert speech["engine"] == "paradee"
+    assert speech["voice"] == "heart_v3"
     assert speech["rate"] == 1.0
     assert speech["volume"] == 1.0
 
     payload = events_mod._normalize_direct_speech_payload({
         "text": "Hello",
-        "engine": "kokoro",
-        "voice": "af_bella",
+        "engine": "paradee",
+        "voice": "everly",
         "rate": 3,
         "volume": -1,
     })
 
     speech = payload["channels"]["speech"]
-    assert speech["voice"] == "af_bella"
+    assert speech["voice"] == "everly"
     assert speech["rate"] == 2.0
     assert speech["volume"] == 0.0
 
 
-def test_direct_speech_payload_rejects_invalid_kokoro_voice():
+@pytest.mark.parametrize("engine", ["paradee", "default"])
+def test_direct_speech_supports_all_paradee_voices(engine):
+    for voice in events_mod.NOTIFICATION_PARADEE_VOICES:
+        payload = events_mod._normalize_direct_speech_payload({
+            "text": "Ready", "engine": engine, "voice": voice,
+        })
+        assert payload["channels"]["speech"]["voice"] == voice
+
+
+def test_direct_speech_payload_rejects_invalid_paradee_voice():
     with pytest.raises(ValidationError):
         events_mod._normalize_direct_speech_payload({
             "text": "Hello",
-            "engine": "kokoro",
+            "engine": "paradee",
             "voice": "not-a-voice",
         })
 

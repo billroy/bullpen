@@ -122,7 +122,7 @@ class _FormulaClient:
 
 class _SpeakClient:
     def __init__(self, payload=None, err=None):
-        self.payload = payload or {"ok": True, "id": "mcp_speech_1", "engine": "kokoro", "voice": "", "text": "Hello"}
+        self.payload = payload or {"ok": True, "id": "mcp_speech_1", "engine": "paradee", "voice": "", "text": "Hello"}
         self.err = err
         self.calls = []
 
@@ -158,7 +158,7 @@ class _RecordingSio:
 
     def call(self, event, payload, **kwargs):
         self.call_requests.append((event, payload, kwargs))
-        return {"ok": True, "id": "mcp_speech_1", "engine": payload.get("engine", "kokoro"), "voice": payload.get("voice", ""), "text": payload.get("text", "")}
+        return {"ok": True, "id": "mcp_speech_1", "engine": payload.get("engine", "paradee"), "voice": payload.get("voice", ""), "text": payload.get("text", "")}
 
 
 class _FallbackRecordingSio(_RecordingSio):
@@ -626,6 +626,15 @@ def test_set_and_increment_value_dispatch_through_client(tmp_workspace, monkeypa
     assert captured[1]["is_error"] is False
 
 
+def test_speak_text_advertises_paradee_voices():
+    tool = next(tool for tool in mcp_tools.TOOLS if tool["name"] == "speak_text")
+    props = tool["inputSchema"]["properties"]
+    assert props["engine"]["default"] == "paradee"
+    assert set(props["engine"]["enum"]) == {"paradee", "default", "web-speech"}
+    for voice in mcp_tools.NOTIFICATION_PARADEE_VOICES:
+        assert voice in props["voice"]["description"]
+
+
 def test_speak_text_dispatches_through_client(tmp_workspace, monkeypatch):
     bp_dir = init_workspace(tmp_workspace)
     client = _SpeakClient()
@@ -646,7 +655,7 @@ def test_speak_text_dispatches_through_client(tmp_workspace, monkeypatch):
 
     assert client.calls == [{"text": "Hello", "engine": "web-speech", "voice": "Samantha"}]
     assert captured[0]["is_error"] is False
-    assert json.loads(captured[0]["text"])["engine"] == "kokoro"
+    assert json.loads(captured[0]["text"])["engine"] == "paradee"
 
 
 def test_speak_text_requires_text(tmp_workspace, monkeypatch):
@@ -818,8 +827,8 @@ def test_bullpen_client_speak_text_calls_notification_speak(monkeypatch, tmp_wor
     client = mcp_tools.BullpenClient("127.0.0.1", 5050, bp_dir=bp_dir)
     payload, err = client.speak_text({
         "text": "Build complete",
-        "engine": "kokoro",
-        "voice": "af_bella",
+        "engine": "paradee",
+        "voice": "everly",
         "rate": 1.25,
         "volume": 0.75,
     })
@@ -831,8 +840,8 @@ def test_bullpen_client_speak_text_calls_notification_speak(monkeypatch, tmp_wor
         {
             "workspaceId": "ws-1",
             "text": "Build complete",
-            "engine": "kokoro",
-            "voice": "af_bella",
+            "engine": "paradee",
+            "voice": "everly",
             "rate": 1.25,
             "volume": 0.75,
         },

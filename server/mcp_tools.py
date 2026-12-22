@@ -41,7 +41,7 @@ from server.values import (
 )
 from server.formula_functions import list_formula_functions
 from server.formulas import is_formula_stale
-from server.worker_types import NOTIFICATION_SPEECH_ENGINES, normalize_layout
+from server.worker_types import NOTIFICATION_PARADEE_VOICES, NOTIFICATION_SPEECH_ENGINES, normalize_layout
 
 VALID_TYPES = ("task", "bug", "feature", "chore")
 VALID_PRIORITIES = ("low", "normal", "high", "urgent")
@@ -265,13 +265,15 @@ TOOLS = [
                 "engine": {
                     "type": "string",
                     "enum": sorted(NOTIFICATION_SPEECH_ENGINES),
-                    "default": "kokoro",
-                    "description": "Speech engine to use. Defaults to Kokoro.",
+                    "default": "paradee",
+                    "description": "Paradee runs locally. Use 'default' for Paradee with Web Speech fallback.",
                 },
                 "voice": {
                     "type": "string",
                     "description": (
-                        "Optional voice id/name. For Kokoro, omit this to use the kokoro.js default voice."
+                        "For paradee or default, choose a voice ID (default heart_v3) from "
+                        + ", ".join(sorted(NOTIFICATION_PARADEE_VOICES))
+                        + ". For web-speech use a browser voice name or URI."
                     ),
                 },
                 "rate": {"type": "number", "default": 1.0, "description": "Playback rate from 0.5 to 2.0"},

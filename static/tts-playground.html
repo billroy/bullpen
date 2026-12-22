@@ -22,7 +22,7 @@
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     padding: 28px 20px 80px;
   }
-  .wrap { max-width: 760px; margin: 0 auto; }
+  .wrap { max-width: 1080px; margin: 0 auto; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   .sub { color: var(--muted); margin: 0 0 24px; font-size: 13px; }
   .card {
@@ -60,16 +60,93 @@
   progress { width: 100%; height: 6px; margin-top: 10px; accent-color: var(--accent-2); }
   audio { width: 100%; margin-top: 12px; }
   code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+  .models { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-bottom: 20px; }
+  .models .card { margin: 0; display: flex; flex-direction: column; min-width: 0; }
+  .models .btns { margin-top: auto; }
+  .models button { flex: auto; padding-inline: 10px; }
+  .models .status { overflow-wrap: anywhere; }
+  .timings { color: #a9c6b8; font-size: 13px; font-variant-numeric: tabular-nums; min-height: 20px; }
+  .field, select { min-width: 0; max-width: 100%; }
+  .models .field { width: 100%; }
+  button:hover:enabled { filter: brightness(1.18); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>TTS Playground</h1>
-  <p class="sub">Standalone sandbox &mdash; not wired into the Bullpen app. Served from <code>/static</code>.</p>
+  <p class="sub">Test speech locally without changing your Bullpen notification settings.</p>
 
+  <div class="card">
+    <h2><label for="shared-text">Compare voices</label></h2>
+    <p class="desc">Generate the same text with all three models, then play each recording below. All voices load locally from Bullpen.</p>
+    <div class="row">
+      <div class="field">
+        <label for="sample">Sample announcement</label>
+        <select id="sample">
+          <option value="Worklist has three tickets ready for review. Nice work today.">Review queue</option>
+          <option value="Bullpen needs your approval.">Approval</option>
+          <option value="Worker seven finished the build.">Build complete</option>
+          <option value="PR #142 is ready for review.">Pull request number</option>
+          <option value="CI failed on codex/fix-tts.">Branch name</option>
+          <option value="MCP server disconnected on port 5050.">Server disconnected</option>
+          <option value="">Custom text</option>
+        </select>
+      </div>
+    </div>
+    <textarea id="shared-text" aria-label="Shared text">Worklist has three tickets ready for review. Nice work today.</textarea>
+    <div class="btns">
+      <button id="compare">Generate all</button>
+      <button id="stop" class="secondary">Stop playback</button>
+    </div>
+  </div>
+  <div class="models">
+  <section class="card" id="extra" aria-labelledby="extra-title">
+    <h2 id="extra-title">Paradee voices</h2>
+    <p class="desc">Phonon · WASM · 4.8–5.9 MB per voice</p>
+    <div class="row">
+      <div class="field">
+        <label for="extra-voice">Voice</label>
+        <select id="extra-voice"></select>
+      </div>
+    </div>
+    <div class="btns">
+      <button class="secondary" id="extra-load">Load model</button>
+      <button id="extra-gen">Generate &amp; play</button>
+    </div>
+    <progress id="extra-prog" hidden></progress>
+    <div class="status" id="extra-status" role="status">Not loaded</div>
+    <div class="timings"></div>
+    <audio id="extra-audio" aria-label="Selected Paradee voice" controls hidden></audio>
+  </section>
+  <section class="card" id="v3" aria-labelledby="v3-title">
+    <h2 id="v3-title">Paradee Heart v3</h2>
+    <p class="desc">US female · WASM · 930 KB model</p>
+    <div class="btns">
+      <button class="secondary" id="v3-load">Load model</button>
+      <button id="v3-gen">Generate &amp; play</button>
+    </div>
+    <progress id="v3-prog" hidden></progress>
+    <div class="status" id="v3-status" role="status">Not loaded</div>
+    <div class="timings"></div>
+    <audio id="v3-audio" aria-label="Paradee Heart v3" controls hidden></audio>
+  </section>
+  <section class="card" id="v4" aria-labelledby="v4-title">
+    <h2 id="v4-title">Paradee Heart v4</h2>
+    <p class="desc">US female · WASM · 578 KB model</p>
+    <div class="btns">
+      <button class="secondary" id="v4-load">Load model</button>
+      <button id="v4-gen">Generate &amp; play</button>
+    </div>
+    <progress id="v4-prog" hidden></progress>
+    <div class="status" id="v4-status" role="status">Not loaded</div>
+    <div class="timings"></div>
+    <audio id="v4-audio" aria-label="Paradee Heart v4" controls hidden></audio>
+  </section>
+  </div>
   <!-- ============ Web Speech API ============ -->
   <div class="card">
-    <h2>1. Web Speech API <span class="badge free">free</span> <span class="badge local">built-in</span></h2>
+    <h2>Web Speech API <span class="badge free">free</span> <span class="badge local">built-in</span></h2>
     <p class="desc">The browser's native <code>speechSynthesis</code>. Voices come from the OS, so the list differs per machine. Zero download, zero cost.</p>
     <textarea id="wsa-text">Worklist has three tickets ready for review. Nice work today.</textarea>
     <div class="row">
@@ -103,40 +180,6 @@
     <div class="status" id="wsa-status"></div>
   </div>
 
-  <!-- ============ Kokoro.js ============ -->
-  <div class="card">
-    <h2>2. Kokoro.js (WebGPU) <span class="badge free">free</span> <span class="badge local">100% local</span></h2>
-    <p class="desc">An 82M-param neural model running fully client-side via Transformers.js. First load downloads ~300&nbsp;MB (cached afterward). Needs a WebGPU browser (Chrome/Edge, recent Safari); falls back to slower WASM otherwise.</p>
-    <textarea id="kok-text">Worklist has three tickets ready for review. Nice work today.</textarea>
-    <div class="row">
-      <div class="field">
-        <label>Voice</label>
-        <select id="kok-voice">
-          <option value="af_heart">af_heart (US female)</option>
-          <option value="af_bella">af_bella (US female)</option>
-          <option value="af_nicole">af_nicole (US female)</option>
-          <option value="am_michael">am_michael (US male)</option>
-          <option value="am_fenrir">am_fenrir (US male)</option>
-          <option value="bf_emma">bf_emma (UK female)</option>
-          <option value="bm_george">bm_george (UK male)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Precision</label>
-        <select id="kok-dtype">
-          <option value="fp32">fp32 (required for WebGPU)</option>
-          <option value="q8">q8 (WASM only — smaller)</option>
-        </select>
-      </div>
-    </div>
-    <div class="btns">
-      <button id="kok-load">Load model</button>
-      <button id="kok-gen" disabled>Generate &amp; play</button>
-    </div>
-    <progress id="kok-prog" value="0" max="100" style="display:none"></progress>
-    <div class="status" id="kok-status"></div>
-    <audio id="kok-audio" controls style="display:none"></audio>
-  </div>
 </div>
 
 <script>
@@ -217,77 +260,8 @@
   document.getElementById('wsa-stop').onclick = () => { synth.cancel(); status.textContent = 'Stopped.'; };
 })();
 
-/* -------- Kokoro.js -------- */
-(function () {
-  const status = document.getElementById('kok-status');
-  const prog = document.getElementById('kok-prog');
-  const loadBtn = document.getElementById('kok-load');
-  const genBtn = document.getElementById('kok-gen');
-  const audioEl = document.getElementById('kok-audio');
-  let tts = null;
-
-  loadBtn.onclick = async () => {
-    loadBtn.disabled = true;
-    status.className = 'status';
-    status.textContent = 'Importing kokoro-js…';
-    prog.style.display = 'block';
-    try {
-      // Use the dedicated *web* build — it inlines espeak-ng + espeak-ng-data so
-      // phonemization works in-browser. The generic /+esm endpoint resolves to the
-      // Node build, whose phonemizer never loads the language data → garbled,
-      // vaguely-Chinese-sounding output for every input.
-      const { KokoroTTS } = await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js');
-      const hasGPU = !!navigator.gpu;
-      const device = hasGPU ? 'webgpu' : 'wasm';
-      // dtype must match the device. q8 on WebGPU runs without error but produces
-      // garbled, tonal "gibberish" audio — the WebGPU EP mishandles the quantized
-      // weights. The model authors require fp32 on WebGPU. q8 is only safe on WASM.
-      const requested = document.getElementById('kok-dtype').value;
-      const dtype = device === 'webgpu' ? 'fp32' : requested;
-      if (device === 'webgpu' && requested !== 'fp32') {
-        document.getElementById('kok-dtype').value = 'fp32';
-      }
-      status.textContent = `Downloading model (${device}, ${dtype})… first time only, ~300 MB.`;
-      tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
-        dtype,
-        device,
-        progress_callback: (p) => {
-          if (p && p.progress != null) { prog.value = p.progress; }
-        }
-      });
-      prog.style.display = 'none';
-      status.textContent = 'Model ready.';
-      genBtn.disabled = false;
-    } catch (e) {
-      prog.style.display = 'none';
-      status.className = 'status err';
-      status.textContent = 'Load failed: ' + (e && e.message ? e.message : e);
-      loadBtn.disabled = false;
-    }
-  };
-
-  genBtn.onclick = async () => {
-    if (!tts) return;
-    genBtn.disabled = true;
-    status.className = 'status';
-    status.textContent = 'Generating…';
-    try {
-      const audio = await tts.generate(document.getElementById('kok-text').value, {
-        voice: document.getElementById('kok-voice').value
-      });
-      const url = URL.createObjectURL(audio.toBlob());
-      audioEl.src = url;
-      audioEl.style.display = 'block';
-      audioEl.play();
-      status.textContent = 'Done.';
-    } catch (e) {
-      status.className = 'status err';
-      status.textContent = 'Generation failed: ' + (e && e.message ? e.message : e);
-    } finally {
-      genBtn.disabled = false;
-    }
-  };
-})();
 </script>
+<script src="./paradee.js"></script>
+<script type="module" src="./tts-comparison.js"></script>
 </body>
 </html>
