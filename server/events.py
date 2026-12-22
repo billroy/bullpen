@@ -368,7 +368,7 @@ def _harden_live_agent_argv(provider, argv):
     return harden_agent_argv(provider, argv, trust_mode=TRUST_MODE_UNTRUSTED, chat=True)
 
 
-def _build_chat_prompt(history, message):
+def _build_chat_prompt(history, message, *, mcp_hint=""):
     parts = [
         "You are a Bullpen project assistant. You have MCP tools for managing tickets:",
         "- list_tickets: List tickets, optionally filtered by status.",
@@ -385,6 +385,7 @@ def _build_chat_prompt(history, message):
         ".bullpen/tasks/ files directly — those are internal storage. The MCP tools "
         "ensure the UI updates in real time.",
         "",
+        *([mcp_hint, ""] if mcp_hint else []),
         render_chat_trust_instructions(),
     ]
     if history:
@@ -5474,7 +5475,7 @@ def register_events(socketio, app):
             _chat_session_ts[chat_key] = time.time()
             history = list(_chat_sessions[chat_key])
 
-        full_prompt = _build_chat_prompt(history, message)
+        full_prompt = _build_chat_prompt(history, message, mcp_hint=getattr(adapter, "mcp_hint", ""))
 
         workspace = os.path.dirname(bp_dir)
         argv = adapter.build_argv(full_prompt, model, workspace, bp_dir=bp_dir)

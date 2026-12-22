@@ -1,10 +1,16 @@
 """OpenCode CLI adapter."""
 
 import json
+import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
+from dataclasses import dataclass
 
 from server.agents.base import AgentAdapter
 from server.agents.mcp_config import opencode_mcp_config
@@ -42,6 +48,8 @@ def _find_opencode():
     if configured and _is_executable(os.path.expanduser(configured)):
         return os.path.expanduser(configured)
 
+    if configured:
+        logging.warning("Ignoring invalid BULLPEN_OPENCODE_PATH %r", configured)
     found = shutil.which("opencode")
     if found:
         return found
@@ -49,6 +57,61 @@ def _find_opencode():
         if _is_executable(path):
             return path
     return None
+
+
+class OpenCodeUnavailable(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class OpenCodeCLI:
+    path: str
+    version: str
+    identity: tuple
+
+    @property
+    def v2(self):
+        return self.version.startswith("2.")
+
+
+_probe_lock = threading.Lock()
+_cached_cli = None
+_probed_at = 0.0
+
+
+def resolve_opencode(*, refresh=False):
+    """Share a short-lived probe across runs and model lookups, including npm shims."""
+    global _cached_cli, _probed_at
+    with _probe_lock:
+        path = _find_opencode()
+        if not path:
+            raise OpenCodeUnavailable("OpenCode CLI is not available. Install opencode on PATH.")
+        path = os.path.abspath(path)
+        try:
+            stat = os.stat(path)
+            identity = (os.path.realpath(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if (not refresh and _cached_cli and _cached_cli.path == path
+                    and _cached_cli.identity == identity and time.monotonic() - _probed_at < 60):
+                return _cached_cli
+            _cached_cli = None
+            result = subprocess.run(
+                [path, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                text=True, errors="replace", timeout=5, check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OpenCodeUnavailable(f"Cannot detect OpenCode version at {path}: {exc}") from exc
+        raw = result.stdout.strip() or result.stderr.strip()
+        match = re.fullmatch(r"(?:opencode\s+)?v?(\d+\.\d+\.\d+)", raw, re.IGNORECASE)
+        version = match.group(1) if match else None
+        if not version or not (version.startswith("1.") or version == "2.6.7"):
+            detail = " It omits the final completion event." if version == "2.0.0" else ""
+            raise OpenCodeUnavailable(
+                f"Unsupported OpenCode version {raw[:100]!r} at {path}.{detail} Use 1.x or 2.6.7."
+            )
+        _cached_cli = OpenCodeCLI(path, version, identity)
+        _probed_at = time.monotonic()
+        logging.info("Detected OpenCode %s at %s", version, path)
+        return _cached_cli
 
 
 def _make_isolated_tmpdir(prefix):
@@ -165,7 +228,17 @@ def _format_tool_event(part):
     if not tool_input and isinstance(part.get("input"), dict):
         tool_input = part["input"]
     title = _first_text(state, "title") or _first_text(part, "title")
-    summary = _tool_invocation_summary(name, tool_input, title)
+    if name == "execute":
+        # Code Mode input may contain credentials or entire ticket bodies.
+        metadata = state.get("metadata")
+        inner = metadata.get("metadata") if isinstance(metadata, dict) else None
+        calls = inner.get("toolCalls") if isinstance(inner, dict) else None
+        names = []
+        if isinstance(calls, list):
+            names = [str(c["tool"]) for c in calls if isinstance(c, dict) and c.get("tool")]
+        summary = ("[execute] " + ", ".join(names)).strip()[:500]
+    else:
+        summary = _tool_invocation_summary(name, tool_input, title)
 
     output = _string_from_content(state.get("output")) or _string_from_content(part.get("output"))
     error = _first_text(state, "error") or _first_text(part, "error")
@@ -189,10 +262,22 @@ class OpenCodeAdapter(AgentAdapter):
     def name(self):
         return "opencode"
 
+    cli = None
+    _probe_error = None
+
     def available(self):
-        return _find_opencode() is not None
+        try:
+            self.cli = resolve_opencode()
+        except OpenCodeUnavailable as exc:
+            self.cli = None
+            self._probe_error = str(exc)
+            return False
+        self._probe_error = None
+        return True
 
     def unavailable_message(self):
+        if self._probe_error:
+            return self._probe_error
         configured = os.environ.get("BULLPEN_OPENCODE_PATH")
         if configured:
             return (
@@ -204,11 +289,21 @@ class OpenCodeAdapter(AgentAdapter):
             "or set BULLPEN_OPENCODE_PATH to the opencode executable."
         )
 
+    @property
+    def mcp_hint(self):
+        if self.cli and self.cli.v2:
+            return (
+                "In OpenCode Code Mode, discover the bullpen namespace and use the "
+                "advertised signatures for update_ticket and other Bullpen tools."
+            )
+        return ""
+
     def build_argv(self, prompt, model, workspace, bp_dir=None):
-        opencode_bin = _find_opencode() or "opencode"
+        self.cli = self.cli or resolve_opencode()
         return [
-            opencode_bin,
+            self.cli.path,
             "run",
+            *(["--standalone"] if self.cli.v2 else []),
             "--format", "json",
             "--model", model,
             # OpenCode generates a title with a separate small-model request
@@ -292,6 +387,8 @@ class OpenCodeAdapter(AgentAdapter):
         except json.JSONDecodeError:
             return line
 
+        if not isinstance(obj, dict):
+            return None
         evt_type = obj.get("type")
         part = obj.get("part") if isinstance(obj.get("part"), dict) else {}
 
@@ -337,6 +434,8 @@ class OpenCodeAdapter(AgentAdapter):
                 non_json_lines.append(raw_line)
                 continue
             saw_json = True
+            if not isinstance(obj, dict):
+                continue
 
             evt_type = obj.get("type")
             if evt_type == "text":
@@ -382,7 +481,7 @@ class OpenCodeAdapter(AgentAdapter):
                 "completion_reason": completion_reason,
             }
 
-        if saw_json and completion_reason != "stop":
+        if (saw_json or (self.cli and self.cli.v2)) and completion_reason != "stop":
             reason = completion_reason or "missing"
             return {
                 "success": False,
@@ -423,6 +522,8 @@ class OpenCodeAdapter(AgentAdapter):
             return error
         if not isinstance(error, dict):
             return "OpenCode error"
+        if error.get("type") == "provider.no-route":
+            return "OpenCode provider.no-route: " + str(error.get("message") or "Model unavailable")
         data = error.get("data")
         if isinstance(data, dict) and isinstance(data.get("message"), str):
             return data["message"]

@@ -1,5 +1,7 @@
 # OpenCode support
 
+For automatic version detection, supported releases and current validation, see the [OpenCode 2 specification](opencode-v2-plan.md). This document describes the original V1 integration.
+
 ## Objective
 
 Add OpenCode as a first-class Bullpen AI provider everywhere Claude, Codex, and

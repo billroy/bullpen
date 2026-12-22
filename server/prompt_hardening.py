@@ -89,8 +89,9 @@ def harden_agent_argv(provider, argv, trust_mode=TRUST_MODE_TRUSTED, *, chat=Fal
         return hardened
     if provider != "claude":
         if provider == "opencode" and not chat and normalized == TRUST_MODE_TRUSTED:
-            if "--dangerously-skip-permissions" not in hardened:
-                hardened.append("--dangerously-skip-permissions")
+            flag = "--auto" if "--standalone" in hardened else "--dangerously-skip-permissions"
+            if flag not in hardened:
+                hardened.append(flag)
         return hardened
     if chat or normalized == TRUST_MODE_UNTRUSTED:
         if "--strict-mcp-config" not in hardened:

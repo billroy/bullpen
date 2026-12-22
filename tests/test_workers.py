@@ -1329,7 +1329,9 @@ class TestStartWorker:
             if previous is not None:
                 register_adapter("temp-env", previous)
 
-    def test_opencode_worker_lifecycle_with_fake_cli(self, bp_dir, worker_slot, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("version", ["1.19.6", "opencode v2.6.7"])
+    def test_opencode_worker_lifecycle_with_fake_cli(self, bp_dir, worker_slot, monkeypatch, tmp_path, version):
+        monkeypatch.setenv("FAKE_OC_VERSION", version)
         fake_opencode = tmp_path / "opencode"
         capture_path = tmp_path / "opencode-capture.json"
         fake_opencode.write_text(
@@ -1338,6 +1340,9 @@ import json
 import os
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print(os.environ["FAKE_OC_VERSION"])
+    sys.exit(0)
 prompt = sys.stdin.read()
 config_path = os.environ.get("OPENCODE_CONFIG", "")
 config = {}
@@ -1397,16 +1402,18 @@ print(json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"
         assert final_layout["slots"][worker_slot]["state"] == "idle"
         assert final_layout["slots"][worker_slot]["model"] == "openrouter/meta-llama/llama-3.1-405b-instruct"
 
+        assert ("Code Mode" in capture["prompt"]) == version.startswith("opencode")
         assert capture["argv"] == [
             "run",
+            *(["--standalone"] if version.startswith("opencode") else []),
             "--format",
             "json",
-                "--model",
-                "openrouter/meta-llama/llama-3.1-405b-instruct",
-                "--title",
-                "Bullpen",
-                "--dangerously-skip-permissions",
-            ]
+            "--model",
+            "openrouter/meta-llama/llama-3.1-405b-instruct",
+            "--title",
+            "Bullpen",
+            "--auto" if version.startswith("opencode") else "--dangerously-skip-permissions",
+        ]
         assert os.path.realpath(capture["cwd"]) == os.path.realpath(os.path.dirname(bp_dir))
         assert "Title: Lifecycle opencode" in capture["prompt"]
         assert "Run through the OpenCode adapter." in capture["prompt"]

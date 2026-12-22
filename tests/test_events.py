@@ -3670,7 +3670,9 @@ class TestChatEvents:
         assert breakdown["cached_input_tokens"] == 3
         assert breakdown["tokens"] == 18
 
-    def test_opencode_chat_uses_fake_cli_and_logs_usage(self, client, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("version", ["1.19.6", "opencode v2.6.7"])
+    def test_opencode_chat_uses_fake_cli_and_logs_usage(self, client, monkeypatch, tmp_path, version):
+        monkeypatch.setenv("FAKE_OC_VERSION", version)
         c, app = client
         fake_opencode = tmp_path / "opencode"
         capture_path = tmp_path / "opencode-chat-capture.json"
@@ -3681,6 +3683,9 @@ import json
 import os
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print(os.environ["FAKE_OC_VERSION"])
+    sys.exit(0)
 prompt = sys.stdin.read()
 config_path = os.environ.get("OPENCODE_CONFIG", "")
 config = {}
@@ -3737,8 +3742,10 @@ print(json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"
         assert output_lines == ["OpenCode chat ok"]
 
         capture = json.loads(capture_path.read_text(encoding="utf-8"))
+        assert ("Code Mode" in capture["prompt"]) == version.startswith("opencode")
         assert capture["argv"] == [
             "run",
+            *(["--standalone"] if version.startswith("opencode") else []),
             "--format",
             "json",
             "--model",
@@ -3778,6 +3785,10 @@ print(json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"
             """#!/usr/bin/env python3
 import json
 import os
+import sys
+if sys.argv[1:] == ["--version"]:
+    print("opencode v2.6.7")
+    sys.exit(0)
 
 config_path = os.environ.get("OPENCODE_CONFIG", "")
 config = {}

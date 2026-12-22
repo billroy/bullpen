@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
       > /etc/apt/sources.list.d/nodesource.list && \
     apt-get update && apt-get install -y --no-install-recommends nodejs && \
-    npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai && \
+    npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai@1.19.6 && opencode --version && \
     curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin && \
     command -v agy && agy --version && \
     rm -rf /var/lib/apt/lists/*

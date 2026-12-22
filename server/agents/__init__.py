@@ -10,13 +10,15 @@ _adapters = {
     "antigravity": AntigravityAdapter(),
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
-    "opencode": OpenCodeAdapter(),
+    "opencode": OpenCodeAdapter,
 }
 
 
 def get_adapter(name):
     """Get an agent adapter by name."""
-    return _adapters.get(name)
+    # A run owns its detected CLI even if another run sees an upgrade.
+    adapter = _adapters.get(name)
+    return adapter() if isinstance(adapter, type) else adapter
 
 
 def register_adapter(name, adapter):

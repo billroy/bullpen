@@ -1,0 +1,6 @@
+{"type":"step_start","part":{"type":"step-start"}}
+{"type":"tool_use","part":{"type":"tool","tool":"execute","state":{"status":"completed","input":{"code":"console.log(await tools.bullpen.echo({}))"},"output":"Logs:\nECHO OK","metadata":{"metadata":{"toolCalls":[{"tool":"bullpen.echo","status":"completed"}]}}}}}
+{"type":"step_finish","part":{"type":"step-finish","reason":"tool-calls","cost":0,"tokens":{"input":11,"output":3,"reasoning":0,"cache":{"read":0,"write":0}}}}
+{"type":"step_start","part":{"type":"step-start"}}
+{"type":"text","part":{"type":"text","text":"hello world"}}
+{"type":"step_finish","part":{"type":"step-finish","reason":"stop","cost":0,"tokens":{"input":11,"output":3,"reasoning":0,"cache":{"read":0,"write":0}}}}

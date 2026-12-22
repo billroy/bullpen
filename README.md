@@ -45,7 +45,10 @@ Bullpen runs provider CLIs locally. Install and authenticate each provider you w
   - Installation: https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/index.md
   - Authentication: https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.md
 - **OpenCode CLI**
-  - Installation: `npm install -g opencode-ai`
+  - Install one CLI on PATH with `npm install -g opencode-ai@1.19.6` or `npm install -g @opencode/cli@2.6.7`.
+  - Bullpen detects 1.x and 2.6.7 automatically. Other releases need qualification. Version 2.0.0 omits the required final completion event.
+  - Drain active workers before changing versions, then refresh the model picker. V2 refresh re-lists available models. See the [compatibility plan](docs/opencode-v2-plan.md).
+  - Set `BULLPEN_OPENCODE_TEST_MODEL` to override the Microsandbox preflight model.
   - Authentication: `opencode auth login` or provider environment variables supported by OpenCode
 
 Only authenticated providers are usable in Bullpen. Complete login/auth setup in each provider CLI you plan to use first.

@@ -6,7 +6,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from server.agents.opencode_adapter import _find_opencode
+from server.agents.opencode_adapter import OpenCodeUnavailable, resolve_opencode
 
 
 DEFAULT_CACHE_TTL_SECONDS = 300
@@ -70,17 +70,18 @@ def fetch_opencode_models(
     Errors are returned as data instead of raised so the frontend can keep
     custom model entry available when the catalog is unavailable.
     """
-    opencode_bin = _find_opencode()
-    if not opencode_bin:
+    try:
+        cli = resolve_opencode(refresh=refresh)
+    except OpenCodeUnavailable as exc:
         return {
             "status": "unavailable",
-            "error": "OpenCode CLI is not available",
+            "error": str(exc),
             "models": [],
             "cached": False,
         }
 
     provider = str(provider or "").strip()
-    cache_key = (str(workspace or ""), opencode_bin, provider)
+    cache_key = (str(workspace or ""), cli, provider)
     now = time.time()
     if not refresh:
         cached = _CACHE.get(cache_key)
@@ -93,11 +94,14 @@ def fetch_opencode_models(
                 "provider": provider or None,
             }
 
-    argv = [opencode_bin, "models"]
-    if refresh:
-        argv.append("--refresh")
-    if provider:
-        argv.append(provider)
+    argv = [cli.path, "models"]
+    if cli.v2:
+        argv.append("--standalone")
+    else:
+        if refresh:
+            argv.append("--refresh")
+        if provider:
+            argv.append(provider)
 
     try:
         completed = subprocess.run(
@@ -134,6 +138,8 @@ def fetch_opencode_models(
         }
 
     records = parse_opencode_models_output(completed.stdout)
+    if cli.v2 and provider:
+        records = [record for record in records if record.provider == provider]
     _CACHE[cache_key] = {"records": records, "cached_at": now}
     return {
         "status": "ok",

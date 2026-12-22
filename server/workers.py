@@ -1052,7 +1052,7 @@ def _run_ai_worker(bp_dir, slot_index, socketio, ws_id, expected_task_id=None):
         return
     layout, worker, run_id = committed
 
-    prompt = _assemble_prompt(bp_dir, worker, task)
+    prompt = _assemble_prompt(bp_dir, worker, task, mcp_hint=getattr(adapter, "mcp_hint", ""))
     workspace = os.path.dirname(bp_dir)  # workspace is parent of .bullpen
 
     agent_cwd = workspace
@@ -2000,9 +2000,12 @@ def yank_from_worker(bp_dir, task_id, socketio=None, ws_id=None):
     return True
 
 
-def _assemble_prompt(bp_dir, worker, task):
+def _assemble_prompt(bp_dir, worker, task, *, mcp_hint=""):
     """Build the full prompt for the agent."""
     parts = [render_worker_trust_instructions(_worker_trust_mode(worker))]
+
+    if mcp_hint:
+        parts.append(mcp_hint)
 
     # Workspace prompt
     wp_path = os.path.join(bp_dir, "workspace_prompt.md")
@@ -3014,6 +3017,8 @@ def is_non_retryable_provider_error(provider, *texts):
 
     if provider == "opencode":
         phrases = (
+            "provider.no-route",
+            "model unavailable:",
             "no endpoints found that support tool use",
             "model not found",
             "unknown model",
@@ -3308,7 +3313,9 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 socketio,
                 output_text,
                 ws_id,
-                non_retryable=is_non_retryable_provider_error(adapter.name, error_text, output_text, stderr),
+                non_retryable=is_non_retryable_provider_error(
+                    adapter.name, error_text, "" if adapter.name == "opencode" else output_text, stderr,
+                ),
                 run_id=runner.run_id if runner else run_id,
                 worktree_info=worktree_info,
             )

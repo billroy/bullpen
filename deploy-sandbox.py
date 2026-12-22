@@ -1532,10 +1532,25 @@ timeout 45s bash -lc 'printf "Reply OK only." | HOME=/home/bullpen BULLPEN_CODEX
 
 async def verify_opencode_auth(sandbox: Any, config: DeployConfig) -> None:
     workspace = shlex.quote(container_workspace_path(config))
+    model = shlex.quote(os.environ.get("BULLPEN_OPENCODE_TEST_MODEL") or "opencode/mimo-v2.6-flash-free")
     command = f'''set -e
-cd {workspace}
-test -x "$BULLPEN_OPENCODE_PATH"
-timeout 45s bash -lc 'printf "Reply OK only." | HOME=/home/bullpen "$BULLPEN_OPENCODE_PATH" run --format json --model opencode/north-mini-code-free'
+cd /app
+timeout 45s /opt/bullpen-venv/bin/python - {workspace} {model} <<'PY'
+import subprocess
+import sys
+from server.agents.opencode_adapter import OpenCodeAdapter
+
+workspace, model = sys.argv[1:]
+adapter = OpenCodeAdapter()
+if not adapter.available():
+    sys.exit(adapter.unavailable_message())
+prompt = "Reply OK only."
+argv = adapter.build_argv(prompt, model, workspace)
+proc = subprocess.run(argv, cwd=workspace, input=prompt, capture_output=True, text=True)
+result = adapter.parse_output(proc.stdout, proc.stderr, proc.returncode)
+if not result["success"] or result.get("completion_reason") != "stop":
+    sys.exit(result.get("error") or "Missing terminal OpenCode completion")
+PY
 '''
     result = await run_as_bullpen(sandbox, config, command, check=False, label="verify OpenCode auth")
     returncode = getattr(result, "returncode", None)
@@ -2069,7 +2084,7 @@ PY
             export npm_config_progress=false
             npm install -g --no-audit --no-fund --no-progress --omit=dev @anthropic-ai/claude-code
             npm install -g --no-audit --no-fund --no-progress --omit=dev @openai/codex
-            npm install -g --no-audit --no-fund --no-progress --omit=dev opencode-ai
+            npm install -g --no-audit --no-fund --no-progress --omit=dev opencode-ai@1.19.6
             curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
             command -v agy
             agy --version

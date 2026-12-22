@@ -1006,7 +1006,8 @@ class TestOpenCodeAdapter:
         assert "/missing/opencode" in msg
 
     def test_build_argv_uses_json_run_and_stdin_prompt(self, monkeypatch):
-        monkeypatch.setattr(opencode_mod, "_find_opencode", lambda: "/usr/local/bin/opencode")
+        cli = opencode_mod.OpenCodeCLI("/usr/local/bin/opencode", "1.19.6", ())
+        monkeypatch.setattr(opencode_mod, "resolve_opencode", lambda: cli)
 
         adapter = OpenCodeAdapter()
         argv = adapter.build_argv("test prompt", "opencode/north-mini-code-free", "/workspace")

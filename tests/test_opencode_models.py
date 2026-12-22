@@ -5,6 +5,7 @@ import subprocess
 
 from server.app import create_app, socketio
 from server import opencode_models
+from server.agents import opencode_adapter as oc
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "opencode"
@@ -38,7 +39,8 @@ def test_fetch_opencode_models_uses_cache(monkeypatch, tmp_path):
     output = "opencode/north-mini-code-free\n"
     calls = []
 
-    monkeypatch.setattr(opencode_models, "_find_opencode", lambda: "/usr/local/bin/opencode")
+    cli = oc.OpenCodeCLI("/usr/local/bin/opencode", "1.19.6", ())
+    monkeypatch.setattr(opencode_models, "resolve_opencode", lambda **kw: cli)
 
     def fake_run(argv, **kwargs):
         calls.append(argv)
@@ -60,7 +62,8 @@ def test_fetch_opencode_models_refresh_bypasses_cache(monkeypatch, tmp_path):
     opencode_models.clear_opencode_model_cache()
     calls = []
 
-    monkeypatch.setattr(opencode_models, "_find_opencode", lambda: "/usr/local/bin/opencode")
+    cli = oc.OpenCodeCLI("/usr/local/bin/opencode", "1.19.6", ())
+    monkeypatch.setattr(opencode_models, "resolve_opencode", lambda **kw: cli)
 
     def fake_run(argv, **kwargs):
         calls.append(argv)
@@ -78,7 +81,7 @@ def test_fetch_opencode_models_refresh_bypasses_cache(monkeypatch, tmp_path):
 
 def test_fetch_opencode_models_reports_missing_binary(monkeypatch, tmp_path):
     opencode_models.clear_opencode_model_cache()
-    monkeypatch.setattr(opencode_models, "_find_opencode", lambda: None)
+    monkeypatch.setattr(oc, "_find_opencode", lambda: None)
 
     result = opencode_models.fetch_opencode_models(str(tmp_path))
 
@@ -89,7 +92,8 @@ def test_fetch_opencode_models_reports_missing_binary(monkeypatch, tmp_path):
 
 def test_fetch_opencode_models_reports_subprocess_error(monkeypatch, tmp_path):
     opencode_models.clear_opencode_model_cache()
-    monkeypatch.setattr(opencode_models, "_find_opencode", lambda: "/usr/local/bin/opencode")
+    cli = oc.OpenCodeCLI("/usr/local/bin/opencode", "1.19.6", ())
+    monkeypatch.setattr(opencode_models, "resolve_opencode", lambda **kw: cli)
     monkeypatch.setattr(
         opencode_models.subprocess,
         "run",
@@ -105,7 +109,8 @@ def test_fetch_opencode_models_reports_subprocess_error(monkeypatch, tmp_path):
 
 def test_fetch_opencode_models_reports_timeout(monkeypatch, tmp_path):
     opencode_models.clear_opencode_model_cache()
-    monkeypatch.setattr(opencode_models, "_find_opencode", lambda: "/usr/local/bin/opencode")
+    cli = oc.OpenCodeCLI("/usr/local/bin/opencode", "1.19.6", ())
+    monkeypatch.setattr(opencode_models, "resolve_opencode", lambda **kw: cli)
 
     def fake_run(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], timeout=20)

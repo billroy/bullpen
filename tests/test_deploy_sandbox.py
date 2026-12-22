@@ -2264,3 +2264,18 @@ def test_choose_replace_no_replace_errors_when_existing(sb, monkeypatch):
 
     with pytest.raises(sb.DeployError, match="already exists"):
         asyncio.run(sb.choose_replace(FakeRuntime(), config))
+
+
+def test_opencode_preflight_uses_adapter_and_configured_model(sb, monkeypatch):
+    async def run(sandbox, config, command, **kwargs):
+        assert "OpenCodeAdapter()" in command
+        assert "mock/vendor/model" in command
+        assert "completion_reason" in command
+        assert "adapter.parse_output" in command
+        compile(command.split("<<'PY'\n")[1].rsplit("\nPY", 1)[0], "preflight", "exec")
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setenv("BULLPEN_OPENCODE_TEST_MODEL", "mock/vendor/model")
+    monkeypatch.setattr(sb, "container_workspace_path", lambda config: "/workspace/project")
+    monkeypatch.setattr(sb, "run_as_bullpen", run)
+    asyncio.run(sb.verify_opencode_auth(None, None))
