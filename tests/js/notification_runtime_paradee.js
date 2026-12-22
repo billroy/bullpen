@@ -115,6 +115,7 @@ context.window.Paradee = {
 };
 
 vm.createContext(context);
+vm.runInContext(fs.readFileSync(path.join(root, 'static/speech-text.js'), 'utf8'), context);
 vm.runInContext(source, context);
 
 const runtime = context.window.NotificationWorkers;
@@ -129,14 +130,15 @@ async function waitFor(predicate, timeoutMs = 1000) {
 }
 
 (async () => {
-  runtime.speak({
+  const original = Object.freeze({
     enabled: true,
     engine: 'paradee',
     voice: 'everly',
-    text: 'Paradee should speak this',
+    text: 'PR #142 needs CI',
     rate: 1.2,
     volume: 0.42,
-  }, {
+  });
+  runtime.speak(original, {
     slot: 3,
     worker: { name: 'Paradee Notify' },
   });
@@ -146,7 +148,7 @@ async function waitFor(predicate, timeoutMs = 1000) {
   if (calls.imports[0] !== 'everly') {
     throw new Error(`Expected Paradee import, got ${calls.imports[0]}`);
   }
-  if (calls.generated[0].text !== 'Paradee should speak this') {
+  if (calls.generated[0].text !== 'Pull request one hundred forty two needs C I') {
     throw new Error('Paradee did not receive rendered speech text');
   }
   if (calls.generated[0].opts.voice !== 'everly') {
@@ -248,13 +250,15 @@ async function waitFor(predicate, timeoutMs = 1000) {
   }
 
   const assert = require('node:assert/strict');
-  const speech = { engine: 'paradee', voice: 'heart_v4', text: 'Test recovery' };
+  const speech = { engine: 'paradee', voice: 'heart_v4', text: 'Test MCP recovery' };
   context.window.Paradee.voices.push({ value: 'heart_v4' });
   context.window.Paradee.load = async () => { throw new Error('Voice unavailable'); };
   await assert.rejects(runtime.speak(speech, { slot: 4 }), /Voice unavailable/);
   assert.deepEqual(calls.webSpeech, []);
   await runtime.speak({ ...speech, engine: 'default' }, { slot: 4 });
-  assert.deepEqual(calls.webSpeech, ['Test recovery']);
+  assert.deepEqual(calls.webSpeech, ['Test M C P recovery']);
+  await runtime.speak({ engine: 'web-speech', text: 'CI failed on codex/fix-tts.' }, { slot: 'mcp' });
+  assert.equal(calls.webSpeech[1], 'C I failed on codex slash fix T T S.');
 
   let finishLoad;
   context.window.Paradee.load = () => new Promise(resolve => { finishLoad = resolve; });

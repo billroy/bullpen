@@ -335,14 +335,15 @@
     },
 
     speak(speech, payload) {
-      if (!speech.text) return Promise.resolve();
+      const text = window.normalizeSpeechText(speech.text);
+      if (!text) return Promise.resolve();
       const workerKey = String(payload.slot ?? payload.worker?.name ?? 'worker');
       for (const item of this._speechQueue.filter(item => item.workerKey === workerKey)) {
         try { item.resolve?.(); } catch (_err) {}
       }
       this._speechQueue = this._speechQueue.filter(item => item.workerKey !== workerKey);
       const promise = new Promise((resolve, reject) => {
-        this._speechQueue.push({ speech, workerKey, resolve, reject });
+        this._speechQueue.push({ speech: { ...speech, text }, workerKey, resolve, reject });
         if (this._speechQueue.length > 3) this._speechQueue.shift().resolve();
         this._drainSpeech();
       });

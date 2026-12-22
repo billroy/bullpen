@@ -56,6 +56,18 @@ def test_paradee_comparison_offline():
             assert page.locator("#v4-audio").evaluate("a => a.paused")
             page.select_option("#sample", index=3)
             assert page.locator("audio[src]").count() == 0
+            assert page.input_value("#shared-text") == "PR #142 is ready for review."
+            assert page.inner_text("#spoken-text") == "Pull request one hundred forty two is ready for review."
+            # A literal hash-prefixed number used to disappear from the model input.
+            plans = page.evaluate("""async () => {
+                const heart = await Paradee.load(Paradee.voices.find(v => v.value === 'heart_v3'));
+                return Promise.all(['PR #142', 'PR #999', 'Pull request one hundred forty two']
+                    .map(async line => Array.from((await heart.plan(normalizeSpeechText(line)))[0].ids)));
+            }""")
+            assert plans[0] == plans[2]
+            assert plans[0] != plans[1]
+            page.click("#v3-gen")
+            page.wait_for_function("document.querySelector('#v3-audio').duration > 1")
             page.fill("#shared-text", " ")
             assert page.is_disabled("#compare")
         finally:

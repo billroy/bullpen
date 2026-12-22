@@ -142,3 +142,10 @@ console.log(JSON.stringify(items));
         "Flash #22c55e 2 times",
         'Show toast "Deploy {ticket.title}"',
     ]
+
+
+def test_shared_speech_normalization():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    subprocess.run([node, str(ROOT / "tests/js/speech_text.js")], check=True, timeout=15)

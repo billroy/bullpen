@@ -25,7 +25,7 @@
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
-  async function loadModel(voice) {
+  async function load(voice) {
     const { loadParadee } = await import('./vendor/paradee/paradee.mjs');
     if (voice.model) return loadParadee({ model: voice.model });
 
@@ -46,15 +46,6 @@
         const plan = await tts.plan(text);
         return flow.joinParts(plan.map(part => tts.engine.synth(part.ids, 1)), join);
       },
-    };
-  }
-
-  async function load(voice) {
-    const model = await loadModel(voice);
-    return {
-      sampleRate: model.sampleRate,
-      // The tokenizer drops digits that are attached to a hash sign.
-      synth: text => model.synth(text.replace(/#(?=\d)/g, ' ')),
     };
   }
 

@@ -33,6 +33,31 @@ caches two recent models in memory. No cloud API key or GPU is required.
 To check the vendored files, run `shasum -a 256 -c SHA256SUMS` inside
 `static/vendor/paradee`. Preserve the license and attribution files when distributing.
 
+## Spoken text
+
+The browser runs `static/speech-text.js` on the rendered English message before
+queueing it for Paradee or Web Speech. The fallback uses the same spoken copy.
+The playground displays that copy under **Spoken text**. Stored tickets, toasts,
+templates and MCP responses retain their original text.
+
+| Input | Spoken text |
+|---|---|
+| `PR #142` | Pull request one hundred forty two |
+| `Ticket #007` | Ticket zero zero seven |
+| `codex/fix-tts` | codex slash fix T T S |
+| `worker_03` | worker three |
+| `pytest` | pie test |
+| `port 5050` | port five zero five zero |
+| `500ms` | 500 milliseconds |
+
+Markdown links use their labels. For bare HTTP and HTTPS links the browser reads
+the host, non-default port and path, skipping credentials, query strings and
+fragments. Inline code is spoken. Triple-backtick blocks become “Code block
+omitted.” Keep confidential data out of speech messages.
+
+Add vocabulary and examples together in `static/speech-text.js` and
+`tests/js/speech_text.js`. Run `node tests/js/speech_text.js` to check the rules.
+
 ## Other options evaluated in May 2026
 
 | Scenario | Candidate | Rationale |

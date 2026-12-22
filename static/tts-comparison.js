@@ -1,5 +1,7 @@
 const byId = id => document.getElementById(id);
 const text = byId('shared-text');
+const spoken = byId('spoken-text');
+spoken.textContent = window.normalizeSpeechText(text.value);
 const sample = byId('sample');
 const voice = byId('extra-voice');
 const compare = byId('compare');
@@ -69,7 +71,7 @@ function modelCard(id) {
       if (!render) return;
       status.textContent = 'Generating…';
       const start = performance.now();
-      const audio = await engine.synth(text.value.trim());
+      const audio = await engine.synth(spoken.textContent);
       const elapsed = performance.now() - start;
       player.src = URL.createObjectURL(wav(audio, engine.sampleRate));
       player.hidden = false;
@@ -91,14 +93,14 @@ function modelCard(id) {
   generate.onclick = () => runModels([run], true);
   return { run, clear, setBusy(busy) {
     load.disabled = busy || !!engine;
-    generate.disabled = busy || !text.value.trim();
+    generate.disabled = busy || !spoken.textContent;
   }};
 }
 
 const cards = ['extra', 'v3', 'v4'].map(modelCard);
 function setBusy(busy) {
   text.disabled = sample.disabled = voice.disabled = busy;
-  compare.disabled = busy || !text.value.trim();
+  compare.disabled = busy || !spoken.textContent;
   cards.forEach(card => card.setBusy(busy));
 }
 
@@ -115,6 +117,7 @@ async function runModels(runs, render) {
 
 compare.onclick = () => runModels(cards.map(card => card.run), true);
 text.oninput = () => {
+  spoken.textContent = window.normalizeSpeechText(text.value);
   sample.value = text.value;
   if (sample.selectedIndex < 0) sample.value = '';
   cards.forEach(card => card.clear());

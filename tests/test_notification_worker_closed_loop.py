@@ -169,7 +169,7 @@ def test_notification_runtime_uses_paradee_for_paradee_engine():
     assert payload["imports"] == ["everly", "heart_v3"]
     assert payload["generated"][0]["opts"]["voice"] == "everly"
     assert payload["generated"][1]["opts"]["voice"] == "heart_v3"
-    assert payload["webSpeech"] == ["Test recovery"]
+    assert payload["webSpeech"] == ["Test M C P recovery", "C I failed on codex slash fix T T S."]
 
 
 def test_notification_worker_manual_start_fires_notification_and_routes_ticket():

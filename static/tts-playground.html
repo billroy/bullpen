@@ -66,6 +66,7 @@
   .models .btns { margin-top: auto; }
   .models button { flex: auto; padding-inline: 10px; }
   .models .status { overflow-wrap: anywhere; }
+  #spoken-text { overflow-wrap: anywhere; }
   .timings { color: #a9c6b8; font-size: 13px; font-variant-numeric: tabular-nums; min-height: 20px; }
   .field, select { min-width: 0; max-width: 100%; }
   .models .field { width: 100%; }
@@ -90,11 +91,13 @@
           <option value="PR #142 is ready for review.">Pull request number</option>
           <option value="CI failed on codex/fix-tts.">Branch name</option>
           <option value="MCP server disconnected on port 5050.">Server disconnected</option>
+          <option value="Run pytest tests/test_api.py on worker_03. Build #207 took 500ms.">Tests and timing</option>
           <option value="">Custom text</option>
         </select>
       </div>
     </div>
     <textarea id="shared-text" aria-label="Shared text">Worklist has three tickets ready for review. Nice work today.</textarea>
+    <p class="desc"><strong>Spoken text</strong> <output id="spoken-text" for="shared-text"></output></p>
     <div class="btns">
       <button id="compare">Generate all</button>
       <button id="stop" class="secondary">Stop playback</button>
@@ -182,6 +185,7 @@
 
 </div>
 
+<script src="./speech-text.js"></script>
 <script>
 /* -------- Web Speech API -------- */
 (function () {
@@ -241,7 +245,9 @@
 
   document.getElementById('wsa-speak').onclick = () => {
     synth.cancel();
-    const u = new SpeechSynthesisUtterance(document.getElementById('wsa-text').value);
+    const text = window.normalizeSpeechText(document.getElementById('wsa-text').value);
+    if (!text) return;
+    const u = new SpeechSynthesisUtterance(text);
     const v = voices.find(x => keyOf(x) === sel.value); // resolve fresh, not by stale index
     if (v) {
       u.voice = v;
