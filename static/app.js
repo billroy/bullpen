@@ -69,7 +69,7 @@ const app = createApp({
     }
 
     // Per-workspace backing store (not directly rendered)
-    const workspaces = reactive({});  // workspaceId -> { workspace, config, layout, tasks, profiles, teams, filesVersion, unseenActivity }
+    const workspaces = reactive({});  // workspaceId -> { workspace, config, layout, tasks, teams, filesVersion, unseenActivity }
 
     // Active view state — mirrors whichever workspace is active
     const state = reactive({
@@ -77,7 +77,6 @@ const app = createApp({
       config: { name: 'Bullpen', grid: { layout: 'medium', columnWidth: 220, viewportOrigin: { col: 0, row: 0 } }, columns: [], ambient_preset: null, ambient_volume: 40, ambient_mute_while_idle: false, worker_automation_paused: false },
       layout: { slots: [] },
       tasks: [],
-      profiles: [],
       teams: [],
       filesVersion: 0,
     });
@@ -96,7 +95,6 @@ const app = createApp({
         layout: { slots: [] },
         tasks: [],
         archivedTasks: [],
-        profiles: [],
         teams: [],
         filesVersion: 0,
         unseenActivity: 0,
@@ -116,7 +114,6 @@ const app = createApp({
       state.config = ws.config;
       state.layout = ws.layout;
       state.tasks = ws.tasks;
-      state.profiles = ws.profiles;
       state.teams = ws.teams;
       state.filesVersion = ws.filesVersion;
     }
@@ -937,7 +934,6 @@ const app = createApp({
         ws.workspaceRevision = incomingRevision;
       }
       ws.tasks = data.tasks;
-      ws.profiles = data.profiles || [];
       ws.teams = data.teams || [];
       applyGlobalSettings(data.globalSettings);
 
@@ -1046,13 +1042,6 @@ const app = createApp({
     });
     socket.on('global:settings', (settings) => {
       applyGlobalSettings(settings);
-    });
-    socket.on('profiles:updated', (profiles) => {
-      // profiles is an array, workspaceId may be on any element or absent
-      const wsId = (Array.isArray(profiles) ? null : profiles?.workspaceId) || activeWorkspaceId.value;
-      const ws = _getWs(wsId);
-      ws.profiles = profiles;
-      if (_isActive(wsId)) state.profiles = profiles;
     });
     socket.on('teams:updated', (teams) => {
       const wsId = (Array.isArray(teams) ? null : teams?.workspaceId) || activeWorkspaceId.value;
@@ -1485,8 +1474,13 @@ const app = createApp({
     }
 
     // Worker actions
-    function addWorker({ slot, coord, profile, type, fields }) {
-      socket.emit('worker:add', _wsData({ slot, coord, profile, type, fields }));
+    function addWorker({ slot, coord, type, fields, onAdded }) {
+      const payload = _wsData({ slot, coord, type, fields });
+      if (onAdded) {
+        socket.timeout(5000).emit('worker:add', payload, (error, result) => onAdded(error ? null : result));
+      } else {
+        socket.emit('worker:add', payload);
+      }
     }
     function workerDeleteMessage(workers) {
       if (!workers.length) return '';
@@ -2174,7 +2168,6 @@ const app = createApp({
     function loadTeam(name) {
       socket.emit('team:load', _wsData({ name }));
     }
-    function saveProfile(data) { socket.emit('profile:create', _wsData(data)); }
 
     // Project actions
     function addProject(path) { socket.emit('project:add', { path }); }
@@ -2932,7 +2925,7 @@ const app = createApp({
       paletteCommands, runPaletteCommand, runPaletteInput,
       moveTask, moveTaskProject, moveColumnTasks, selectTask, addWorker, removeWorker, removeWorkers, moveWorker, moveWorkerGroup, pasteWorkerConfig, pasteWorkerGroup,
       saveWorkerConfig, saveWorkersConfig, assignTask, startWorkerSlot,
-      stopWorkerSlot, stopWorkerSlots, restartServiceSlot, requestServicePreview, requestOpenCodeModels, requestCodexModels, requestClaudeModels, requestCommits, requestCommitDiff, requestGitStatus, requestGitBranchDiff, requestGitAction, requestFileTree, requestFileRead, requestFileBinary, requestFileOpenExternal, requestFileExists, requestFileMkdir, requestFileWrite, requestFileUpload, requestFileMove, pauseAutomation, resumeAutomation, stopTheLine, pauseAllAutomation, resumeAllAutomation, stopAllLines, openServiceSite, updateConfig, saveColumns, saveTeam, loadTeam, saveProfile, addToast, dismissToast,
+      stopWorkerSlot, stopWorkerSlots, restartServiceSlot, requestServicePreview, requestOpenCodeModels, requestCodexModels, requestClaudeModels, requestCommits, requestCommitDiff, requestGitStatus, requestGitBranchDiff, requestGitAction, requestFileTree, requestFileRead, requestFileBinary, requestFileOpenExternal, requestFileExists, requestFileMkdir, requestFileWrite, requestFileUpload, requestFileMove, pauseAutomation, resumeAutomation, stopTheLine, pauseAllAutomation, resumeAllAutomation, stopAllLines, openServiceSite, updateConfig, saveColumns, saveTeam, loadTeam, addToast, dismissToast,
       duplicateWorker, duplicateWorkers, multipleWorkspaces, taskById,
       transferSlot, transferSlots, transferMode, openTransfer, transferWorker,
       copyWorkerFromLeftPane,
@@ -3091,7 +3084,6 @@ const app = createApp({
               ref="bullpenTabRef"
               :layout="state.layout"
               :config="state.config"
-              :profiles="state.profiles"
               :tasks="state.tasks"
               :task-by-id="taskById"
               :workspace="state.workspace"
@@ -3192,7 +3184,6 @@ const app = createApp({
         @close="closeWorkerConfig"
         @save="saveWorkerConfig"
         @remove="removeWorker"
-        @save-profile="saveProfile"
       />
       <WorkerTransferModal
         :visible="transferSlot !== null"

@@ -480,6 +480,7 @@ def normalize_worker_slot(raw, *, index, config):
         return None
 
     slot = copy.deepcopy(raw)
+    slot.pop("profile", None)  # Older workers already store their settings inline.
     type_id = slot.get("type")
     if not isinstance(type_id, str) or not type_id.strip():
         type_id = "ai"

@@ -22,7 +22,6 @@ from server.operation_journal import (
     rollback_operation,
 )
 from server.persistence import read_json, write_json
-from server.profiles import create_profile, get_profile
 from server.worker_types import copy_worker_slot, normalize_layout
 
 
@@ -83,13 +82,10 @@ def _worker_payload_path(item_id):
     return f"payload/workers/{item_id}.json"
 
 
-def _profile_payload_path(profile_id):
-    return f"payload/profiles/{worker_export_name(profile_id, 'profile')}.json"
-
-
 def sanitize_worker_for_package(worker):
     """Return a worker object safe to store in a share package."""
     sanitized = copy_worker_slot(worker, reset_runtime=True)
+    sanitized.pop("profile", None)
     for key in _RUNTIME_FIELDS:
         sanitized.pop(key, None)
     if sanitized.get("type") != "value":
@@ -163,15 +159,6 @@ def _safe_json(obj):
     return json.dumps(obj, indent=2, sort_keys=True)
 
 
-def _profile_ids(workers):
-    ids = set()
-    for worker in workers:
-        profile_id = worker.get("profile")
-        if isinstance(profile_id, str) and profile_id.strip():
-            ids.add(profile_id.strip())
-    return sorted(ids)
-
-
 def build_worker_bento(ws, workers, *, kind, selected_slots=None):
     """Build a Bento package for one worker or a selected worker group."""
     workers = [sanitize_worker_for_package(worker) for worker in workers if isinstance(worker, dict)]
@@ -181,7 +168,6 @@ def build_worker_bento(ws, workers, *, kind, selected_slots=None):
     selected_slots = list(selected_slots or [])
     created_at = _created_at()
     items = []
-    worker_items = []
     attributes = [
         {
             "label": "Bullpen preview",
@@ -196,9 +182,6 @@ def build_worker_bento(ws, workers, *, kind, selected_slots=None):
         }
     ]
 
-    profile_ids = _profile_ids(workers)
-    profiles_written = []
-    profile_items = []
     mem = BytesIO()
     with zipfile.ZipFile(mem, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for index, worker in enumerate(workers):
@@ -212,28 +195,7 @@ def build_worker_bento(ws, workers, *, kind, selected_slots=None):
                 "bullpen_type": "worker",
             }
             items.append(item)
-            worker_items.append(item)
             zf.writestr(path, _safe_json(worker))
-
-        for profile_id in profile_ids:
-            profile_path = os.path.join(ws.bp_dir, "profiles", f"{profile_id}.json")
-            if not os.path.exists(profile_path):
-                continue
-            payload_path = _profile_payload_path(profile_id)
-            profile = read_json(profile_path)
-            profile.pop("workspaceId", None)
-            item = {
-                "id": f"profile.{worker_export_name(profile_id, 'profile')}",
-                "media_type": "application/json",
-                "path": payload_path,
-                "label": profile.get("name") or profile_id,
-                "bullpen_type": "profile",
-                "profile_id": profile_id,
-            }
-            items.append(item)
-            profile_items.append(item)
-            profiles_written.append(profile_id)
-            zf.writestr(payload_path, _safe_json(profile))
 
         manifest = {
             "format": "bento",
@@ -254,10 +216,6 @@ def build_worker_bento(ws, workers, *, kind, selected_slots=None):
                 "selection": {
                     "slots": selected_slots,
                     "count": len(workers),
-                },
-                "profiles": {
-                    "referenced": profile_ids,
-                    "included": profiles_written,
                 },
             },
         }
@@ -288,7 +246,6 @@ def _load_manifest(fileobj):
 
 def _load_worker_payloads(fileobj, manifest):
     worker_payloads = []
-    profile_payloads = []
     with zipfile.ZipFile(fileobj, "r") as zf:
         for item in manifest.get("items") or []:
             if not isinstance(item, dict) or item.get("media_type") != "application/json":
@@ -298,10 +255,8 @@ def _load_worker_payloads(fileobj, manifest):
             if item_type == "worker":
                 payload = _read_json_member(zf, path)
                 worker_payloads.append((item, payload))
-            elif item_type == "profile":
-                profile_payloads.append((item, _read_json_member(zf, path)))
     fileobj.seek(0)
-    return worker_payloads, profile_payloads
+    return worker_payloads
 
 
 def _safe_int(value, default=0):
@@ -588,7 +543,7 @@ def copy_worker_for_fragment(source):
             key: value
             for key, value in source.items()
             if key in {
-                "type", "row", "col", "profile", "name", "agent", "model", "activation",
+                "type", "row", "col", "name", "agent", "model", "activation",
                 "disposition", "watch_column", "expertise_prompt", "trust_mode", "max_retries",
                 "use_worktree", "auto_commit", "auto_pr", "trigger_time",
                 "trigger_interval_minutes", "trigger_every_day", "last_trigger_time",
@@ -693,7 +648,7 @@ def apply_worker_bento(fileobj, *, bp_dir, placement=None, mode="merge", approva
         raise BentoCarrierError("Package does not include the Bullpen share profile", "unsupported-profile")
 
     manifest = _load_manifest(fileobj)
-    worker_payloads, profile_payloads = _load_worker_payloads(fileobj, manifest)
+    worker_payloads = _load_worker_payloads(fileobj, manifest)
     workers = []
     placement_workers = []
     sanitized_reports = []
@@ -747,28 +702,6 @@ def apply_worker_bento(fileobj, *, bp_dir, placement=None, mode="merge", approva
         worker["resolved_value_type"] = "string"
         worker["history"] = []
 
-    imported_profiles = []
-    skipped_profiles = []
-    profiles_to_create = []
-    for item, profile in profile_payloads:
-        if not isinstance(profile, dict):
-            continue
-        profile_id = item.get("profile_id") or profile.get("id")
-        if not isinstance(profile_id, str) or not profile_id.strip():
-            continue
-        profile_id = profile_id.strip()
-        try:
-            existing_profile = get_profile(bp_dir, profile_id)
-        except ValueError as exc:
-            raise BentoCarrierError("Package profile id is invalid", "invalid-profile-id") from exc
-        if existing_profile:
-            skipped_profiles.append(profile_id)
-            continue
-        profile = dict(profile)
-        profile["id"] = profile_id
-        profile.pop("workspaceId", None)
-        profiles_to_create.append(profile)
-
     fragment_result = apply_worker_fragments_to_layout(
         layout,
         [
@@ -794,60 +727,39 @@ def apply_worker_bento(fileobj, *, bp_dir, placement=None, mode="merge", approva
         bump_layout_revision(layout)
     layout_path = os.path.join(bp_dir, "layout.json")
     restore_files = [{"path": layout_path, "content": layout_before}]
-    restore_files.extend(
-        {
-            "path": os.path.join(bp_dir, "profiles", f"{profile['id']}.json"),
-            "content": None,
-        }
-        for profile in profiles_to_create
-    )
     try:
         operation_path = begin_operation(
             bp_dir,
             kind="bento-worker-import",
             restore_files=restore_files,
-            metadata={"profile_ids": [profile["id"] for profile in profiles_to_create]},
         )
     except Exception as exc:
         raise BentoCarrierError(
             "Worker import could not prepare its recovery journal",
             "import-write-failed",
         ) from exc
-    created_profile_ids = []
     try:
-        for profile in profiles_to_create:
-            create_profile(bp_dir, profile)
-            created_profile_ids.append(profile["id"])
         write_json(layout_path, layout)
         mark_operation_committed(operation_path)
     except Exception as exc:
-        cleanup_error = None
         try:
             rollback_operation(operation_path, [bp_dir])
         except Exception as rollback_exc:
-            cleanup_error = str(rollback_exc)
-        message = "Worker import failed; workspace layout was not changed"
-        if cleanup_error:
-            message += " and profile cleanup requires manual repair"
-        raise BentoCarrierError(message, "import-write-failed") from exc
+            raise BentoCarrierError(
+                "Worker import failed and layout rollback requires manual repair",
+                "import-write-failed",
+            ) from rollback_exc
+        raise BentoCarrierError(
+            "Worker import failed; workspace layout was not changed",
+            "import-write-failed",
+        ) from exc
     finish_operation(operation_path)
-    imported_profiles.extend(created_profile_ids)
-    for profile_id in skipped_profiles:
-        warnings.append(f"profile '{profile_id}' already exists and was kept")
-
     return {
         "ok": True,
         "kind": (manifest.get("bullpen") or {}).get("kind") or ("worker" if len(workers) == 1 else "worker-group"),
         "layout": layout,
-        "imported": {
-            "workers": len(workers),
-            "profiles": len(imported_profiles),
-        },
+        "imported": {"workers": len(workers)},
         "slots": fragment_result["slots"],
-        "profiles": {
-            "imported": sorted(imported_profiles),
-            "skipped": sorted(skipped_profiles),
-        },
         "renamed": fragment_result["renamed"],
         "rewritten_bindings": fragment_result["rewritten_bindings"],
         "sanitized": sanitized_reports,
@@ -865,7 +777,7 @@ def preview_worker_bento(fileobj, *, bp_dir):
     if BULLPEN_PROFILE_ID not in profile_ids:
         return carrier
 
-    worker_payloads, profile_payloads = _load_worker_payloads(fileobj, manifest)
+    worker_payloads = _load_worker_payloads(fileobj, manifest)
     config = read_json(os.path.join(bp_dir, "config.json"))
     layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
     existing_slots = layout.get("slots", [])
@@ -902,23 +814,12 @@ def preview_worker_bento(fileobj, *, bp_dir):
             "type": "worker",
             "name": str(worker.get("name") or "Worker"),
             "worker_type": str(worker.get("type") or "ai"),
-            "profile": str(worker.get("profile") or ""),
             "coord": {"col": _safe_int(worker.get("col"), 0), "row": _safe_int(worker.get("row"), 0)},
             "capabilities": capabilities,
             "bindings": bindings,
             "warnings": binding_warnings,
         })
 
-    included_profile_ids = []
-    for item, profile in profile_payloads:
-        profile_id = item.get("profile_id") or (profile.get("id") if isinstance(profile, dict) else "")
-        if profile_id:
-            included_profile_ids.append(str(profile_id))
-    referenced_profile_ids = sorted({
-        worker.get("profile")
-        for _item, worker in worker_payloads
-        if isinstance(worker, dict) and isinstance(worker.get("profile"), str) and worker.get("profile")
-    })
     preview = dict(carrier)
     preview["supported_profiles"] = [BULLPEN_PROFILE_ID]
     preview["unsupported_profiles"] = [
@@ -930,11 +831,6 @@ def preview_worker_bento(fileobj, *, bp_dir):
     preview["bullpen"] = {
         "kind": preview["kind"],
         "items": items,
-        "profiles": {
-            "referenced": referenced_profile_ids,
-            "included": sorted(included_profile_ids),
-            "missing": sorted(set(referenced_profile_ids) - set(included_profile_ids)),
-        },
         "placement": _placement_preview(placement_workers, existing_slots, cols=cols),
         "capabilities": capability_counts,
         "warnings": warnings,

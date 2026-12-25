@@ -2020,10 +2020,10 @@ def _assemble_prompt(bp_dir, worker, task, *, mcp_hint=""):
         if wp:
             parts.append(render_untrusted_text_block("Workspace Context", wp, "WORKSPACE_CONTEXT"))
 
-    # Expertise prompt
+    # Optional worker instructions
     expertise = worker.get("expertise_prompt", "")
     if expertise:
-        parts.append(f"## Your Role\n\n{expertise}")
+        parts.append(f"## Worker Instructions\n\n{expertise}")
 
     # Task metadata. Keep operational guidance about the server-assigned task id
     # trusted, but quote ticket fields because users control them.

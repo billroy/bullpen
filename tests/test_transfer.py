@@ -8,7 +8,6 @@ import pytest
 
 from server.init import init_workspace
 from server.persistence import read_json, write_json
-from server.profiles import create_profile, get_profile
 from server.transfer import transfer_worker, TransferError
 from server.workspace_manager import WorkspaceManager
 
@@ -322,84 +321,25 @@ class TestTransferBusyWorker:
         assert clone["task_queue"] == []
 
 
-class TestTransferProfile:
-    def test_profile_copied(self, two_workspaces):
-        manager, id_a, id_b = two_workspaces
-        bp_a = manager.get_bp_dir(id_a)
-        bp_b = manager.get_bp_dir(id_b)
+class TestTransferLegacyWorker:
+    def test_copy_uses_settings_saved_on_legacy_worker(self, two_workspaces):
+        manager, ws_a, ws_b = two_workspaces
+        bp_a = manager.get_bp_dir(ws_a)
+        bp_b = manager.get_bp_dir(ws_b)
+        _set_worker(bp_a, 0, _make_worker(
+            "Alpha", profile="custom-prof", expertise_prompt="Use the team rubric."
+        ))
 
-        # Create a profile in source
-        create_profile(bp_a, {
-            "id": "custom-prof",
-            "name": "Custom Profile",
-            "default_agent": "claude",
-            "default_model": "claude-sonnet-4-6",
-            "color_hint": "blue",
-            "expertise_prompt": "You are custom.",
-            "workspaceId": "src-ws",
-        })
-        _set_worker(bp_a, 0, _make_worker("Alpha", profile="custom-prof"))
+        result = transfer_worker(
+            manager, source_workspace_id=ws_a, source_slot=0,
+            dest_workspace_id=ws_b, dest_slot=None, mode="copy",
+        )
 
-        result = transfer_worker(manager, id_a, 0, id_b, None, "copy",
-                                 copy_profile=True)
+        copied = read_json(os.path.join(bp_b, "layout.json"))["slots"][result["dest_slot"]]
+        assert copied["expertise_prompt"] == "Use the team rubric."
+        assert "profile" not in copied
+        assert not os.path.exists(os.path.join(bp_b, "profiles"))
 
-        assert result["profile_copied"] is True
-        # Profile exists in destination
-        dst_profile = get_profile(bp_b, "custom-prof")
-        assert dst_profile is not None
-        assert dst_profile["name"] == "Custom Profile"
-        # workspaceId stripped
-        assert "workspaceId" not in dst_profile
-
-    def test_profile_not_copied_warning(self, two_workspaces):
-        manager, id_a, id_b = two_workspaces
-        bp_a = manager.get_bp_dir(id_a)
-
-        create_profile(bp_a, {
-            "id": "custom-prof",
-            "name": "Custom Profile",
-            "default_agent": "claude",
-            "default_model": "claude-sonnet-4-6",
-            "color_hint": "blue",
-            "expertise_prompt": "You are custom.",
-        })
-        _set_worker(bp_a, 0, _make_worker("Alpha", profile="custom-prof"))
-
-        result = transfer_worker(manager, id_a, 0, id_b, None, "copy",
-                                 copy_profile=False)
-
-        assert result["profile_copied"] is False
-        assert any("not copied" in w for w in result["warnings"])
-
-    def test_profile_skip_existing(self, two_workspaces):
-        manager, id_a, id_b = two_workspaces
-        bp_a = manager.get_bp_dir(id_a)
-        bp_b = manager.get_bp_dir(id_b)
-
-        profile_data = {
-            "id": "custom-prof",
-            "name": "Custom Profile",
-            "default_agent": "claude",
-            "default_model": "claude-sonnet-4-6",
-            "color_hint": "blue",
-            "expertise_prompt": "You are custom.",
-        }
-        create_profile(bp_a, profile_data)
-        create_profile(bp_b, {**profile_data, "name": "Existing Different"})
-
-        _set_worker(bp_a, 0, _make_worker("Alpha", profile="custom-prof"))
-
-        result = transfer_worker(manager, id_a, 0, id_b, None, "copy",
-                                 copy_profile=True)
-
-        assert result["profile_copied"] is False
-        assert any("already exists" in w for w in result["warnings"])
-        # Destination profile unchanged
-        dst_profile = get_profile(bp_b, "custom-prof")
-        assert dst_profile["name"] == "Existing Different"
-
-
-class TestTransferWatchColumnWarning:
     def test_watch_column_mismatch(self, two_workspaces):
         manager, id_a, id_b = two_workspaces
         bp_a = manager.get_bp_dir(id_a)

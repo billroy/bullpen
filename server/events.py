@@ -40,7 +40,6 @@ from server.file_browser import (
     write_text_file,
 )
 from server.persistence import read_json, write_json, atomic_write
-from server.profiles import create_profile, get_profile, list_profiles
 from server.operation_journal import (
     begin_operation,
     finish_operation,
@@ -263,7 +262,7 @@ _CLAUDE_MCP_PENDING_STATES = {"pending", "connecting", "initializing", "starting
 _CLAUDE_MCP_STARTUP_RETRIES = 3
 _CLAUDE_MCP_STARTUP_RETRY_BASE_DELAY = 0.75
 _AI_COPY_FIELDS = {
-    "type", "row", "col", "profile", "name", "agent", "model", "activation",
+    "type", "row", "col", "name", "agent", "model", "activation",
     "disposition", "watch_column", "expertise_prompt", "trust_mode", "max_retries",
     "use_worktree", "auto_commit", "auto_pr", "trigger_time",
     "trigger_interval_minutes", "trigger_every_day", "last_trigger_time",
@@ -2170,26 +2169,11 @@ def register_events(socketio, app):
         coord = validate_coord(data, "coord")
         slot_index = validate_slot(data, max_slots=200) if coord is None else _first_empty_slot(layout)
         worker_type = str(data.get("type") or "").strip().lower()
-        profile_id = data.get("profile")
         fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
-
-        if not worker_type:
-            worker_type = "ai" if profile_id is not None else ""
 
         if worker_type not in ("ai", "shell", "service", "marker", "notification", "value"):
             emit("error", {"message": "worker:add requires a supported type"})
             return
-
-        profile = None
-        if worker_type == "ai":
-            if profile_id is None:
-                emit("error", {"message": "worker:add requires profile"})
-                return
-            from server.profiles import get_profile
-            profile = get_profile(bp_dir, profile_id)
-            if not profile:
-                emit("error", {"message": f"Profile not found: {profile_id}"})
-                return
 
         config = read_json(os.path.join(bp_dir, "config.json"))
         cols = _safe_legacy_cols(config)
@@ -2216,22 +2200,21 @@ def register_events(socketio, app):
             return candidate
 
         if worker_type == "ai":
-            base_name = fields.get("name") or profile["name"]
+            base_name = str(fields.get("name") or "AI Worker")
             remembered = last_ai_selection(app.config["manager"].global_dir) or {}
             worker = {
                 "type": "ai",
                 "row": row,
                 "col": col,
-                "profile": profile_id,
                 "name": _unique_name(base_name),
-                "agent": remembered.get("agent") or profile.get("default_agent", "claude"),
-                "model": remembered.get("model") or profile.get("default_model", "claude-sonnet-4-6"),
-                "activation": profile.get("default_activation", "on_drop"),
-                "disposition": profile.get("default_disposition", "review"),
+                "agent": remembered.get("agent") or "claude",
+                "model": remembered.get("model") or "claude-sonnet-4-6",
+                "activation": "on_drop",
+                "disposition": "review",
                 "watch_column": None,
-                "expertise_prompt": profile.get("expertise_prompt", ""),
+                "expertise_prompt": "",
                 "trust_mode": normalize_trust_mode(fields.get("trust_mode"), default=TRUST_MODE_UNTRUSTED),
-                "max_retries": profile.get("default_max_retries", 1),
+                "max_retries": 0,
                 "timeout_seconds": int(config.get("agent_timeout_seconds", DEFAULT_AGENT_TIMEOUT_SECONDS)),
                 "use_worktree": False,
                 "auto_commit": False,
@@ -2434,6 +2417,7 @@ def register_events(socketio, app):
         else:
             _save_layout(bp_dir, layout)
             _emit("layout:updated", layout, ws_id)
+        return {"workspaceId": ws_id, "slot": slot_index}
 
     @socketio.on("worker:remove")
     @with_lock
@@ -2548,31 +2532,6 @@ def register_events(socketio, app):
                     {"path": source_layout_path, "content": read_json(source_layout_path)},
                     {"path": destination_layout_path, "content": read_json(destination_layout_path)},
                 ]
-                if bool(data.get("copy_profile", False)):
-                    source_layout = restore_files[0]["content"]
-                    for source_slot in slots:
-                        source_workers = source_layout.get("slots", [])
-                        worker = (
-                            source_workers[source_slot]
-                            if 0 <= source_slot < len(source_workers)
-                            else None
-                        )
-                        profile_id = worker.get("profile") if isinstance(worker, dict) else None
-                        try:
-                            destination_profile = (
-                                get_profile(destination_ws.bp_dir, profile_id)
-                                if profile_id else None
-                            )
-                        except ValueError as exc:
-                            raise TransferError("source worker has an invalid profile id", 400) from exc
-                        if profile_id and destination_profile is None:
-                            profile_path = os.path.join(
-                                destination_ws.bp_dir,
-                                "profiles",
-                                f"{profile_id}.json",
-                            )
-                            if not any(item["path"] == profile_path for item in restore_files):
-                                restore_files.append({"path": profile_path, "content": None})
                 try:
                     group_operation_path = begin_operation(
                         source_ws.bp_dir,
@@ -2599,7 +2558,6 @@ def register_events(socketio, app):
                         dest_workspace_id=destination_ws_id,
                         dest_slot=data.get("dest_slot") if len(slots) == 1 else None,
                         mode=data.get("mode", "copy"),
-                        copy_profile=bool(data.get("copy_profile", False)),
                     )
                     results.append(result)
                     warnings.extend(result.get("warnings") or [])
@@ -4261,14 +4219,6 @@ def register_events(socketio, app):
         path = os.path.join(bp_dir, "workspace_prompt.md")
         atomic_write(path, content)
         _emit("prompt:updated", {"type": prompt_type, "content": content}, ws_id)
-
-    @socketio.on("profile:create")
-    @with_lock
-    def on_profile_create(data):
-        ws_id, bp_dir = _resolve(data)
-        profile = create_profile(bp_dir, data)
-        profiles = list_profiles(bp_dir)
-        _emit("profiles:updated", profiles, ws_id)
 
     # --- Team events ---
 

@@ -16,7 +16,7 @@ class TestInitWorkspace:
         bp = init_workspace(tmp_workspace)
         assert os.path.isdir(bp)
         assert os.path.isdir(os.path.join(bp, "tasks"))
-        assert os.path.isdir(os.path.join(bp, "profiles"))
+        assert not os.path.exists(os.path.join(bp, "profiles"))
         assert os.path.isdir(os.path.join(bp, "teams"))
         assert os.path.isdir(os.path.join(bp, "logs"))
 
@@ -101,20 +101,6 @@ class TestInitWorkspace:
             migrated = json.load(f)
         assert migrated["config_schema_version"] == CONFIG_SCHEMA_VERSION
         assert migrated["agent_timeout_seconds"] == 900
-
-    def test_backfills_required_profiles_in_nonempty_profile_dir(self, tmp_workspace):
-        bp = init_workspace(tmp_workspace)
-        profiles_dir = os.path.join(bp, "profiles")
-        required = os.path.join(profiles_dir, "unconfigured-worker.json")
-        assert os.path.exists(required)
-        os.remove(required)
-        # Keep directory non-empty to simulate legacy workspaces that have
-        # custom profiles but predate required defaults.
-        assert os.listdir(profiles_dir)
-
-        init_workspace(tmp_workspace)
-
-        assert os.path.exists(required)
 
     def test_config_has_expected_columns(self, tmp_workspace):
         bp = init_workspace(tmp_workspace)

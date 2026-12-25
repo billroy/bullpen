@@ -1824,7 +1824,7 @@ class TestPromptAssembly:
         task_data = read_task(bp_dir, task["id"])
 
         prompt = _assemble_prompt(bp_dir, worker, task_data)
-        assert "Your Role" in prompt
+        assert "Worker Instructions" in prompt
         assert "You are a test worker" in prompt
         assert "Build a feature" in prompt
         assert "Details here" in prompt

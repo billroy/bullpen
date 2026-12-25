@@ -659,7 +659,7 @@ def test_last_ai_selection_is_used_for_new_workers_across_projects(tmp_path):
     client = socketio.test_client(app)
     client.get_received()
 
-    client.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+    client.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
     client.get_received()
     client.emit("worker:configure", {
         "slot": 0,
@@ -682,7 +682,7 @@ def test_last_ai_selection_is_used_for_new_workers_across_projects(tmp_path):
     client.emit("worker:add", {
         "workspaceId": project_b_id,
         "slot": 0,
-        "profile": "feature-architect",
+        "type": "ai",
     })
     layout = get_event(client, "layout:updated")
     client.disconnect()
@@ -1550,11 +1550,11 @@ class TestWorkerEvents:
 
     def test_add_worker(self, client):
         c, app = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         layout = get_event(c, "layout:updated")
         assert layout is not None
         assert layout["slots"][0] is not None
-        assert layout["slots"][0]["profile"] == "feature-architect"
+        assert layout["slots"][0]["type"] == "ai"
         assert layout["slots"][0]["name"] == "Feature Architect"
         assert layout["slots"][0]["state"] == "idle"
 
@@ -2530,17 +2530,27 @@ class TestWorkerEvents:
         assert error is not None
         assert "cannot accept tickets" in error["message"]
 
-    def test_add_unconfigured_worker_uses_safe_defaults(self, client):
+    def test_add_ai_worker_uses_safe_defaults(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "unconfigured-worker"})
+        ack = c.emit("worker:add", {"slot": 0, "type": "ai"}, callback=True)
         layout = get_event(c, "layout:updated")
         assert layout is not None
+        assert ack == {"workspaceId": layout["workspaceId"], "slot": 0}
         worker = layout["slots"][0]
-        assert worker["profile"] == "unconfigured-worker"
+        assert "profile" not in worker
+        assert worker["name"] == "AI Worker"
+        assert worker["expertise_prompt"] == ""
+        assert worker["trust_mode"] == "untrusted"
+        assert (worker["agent"], worker["model"]) == ("claude", "claude-sonnet-4-6")
+        assert worker["disposition"] == "review"
+        assert not worker["auto_commit"] and not worker["auto_pr"]
         assert worker["activation"] == "on_drop"
         assert worker["max_retries"] == 0
         assert worker["task_queue"] == []
         assert worker["state"] == "idle"
+
+        c.emit("worker:add", {"slot": 1, "type": "ai"})
+        assert get_event(c, "layout:updated")["slots"][1]["name"] == "AI Worker 2"
 
     @pytest.mark.skipif(sys.platform == "win32", reason="literal `true` command is POSIX-only")
     def test_add_shell_worker_defaults_to_on_drop_and_runs_true_on_assign(self, client):
@@ -2716,17 +2726,17 @@ class TestWorkerEvents:
 
     def test_add_worker_persists(self, client):
         c, app = client
-        c.emit("worker:add", {"slot": 2, "profile": "code-reviewer"})
+        c.emit("worker:add", {"slot": 2, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         # Verify layout.json updated
         from server.persistence import read_json
         layout = read_json(os.path.join(app.config["bp_dir"], "layout.json"))
-        assert layout["slots"][2]["profile"] == "code-reviewer"
+        assert layout["slots"][2]["type"] == "ai"
 
     def test_remove_worker(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:remove", {"slot": 0})
@@ -2765,29 +2775,29 @@ class TestWorkerEvents:
 
     def test_move_worker(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:move", {"from": 0, "to": 3})
         layout = get_event(c, "layout:updated")
         assert layout["slots"][0] is None
         assert layout["slots"][3] is not None
-        assert layout["slots"][3]["profile"] == "feature-architect"
+        assert layout["slots"][3]["type"] == "ai"
 
     def test_add_worker_at_coordinate(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": -2, "row": 5}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": -2, "row": 5}, "type": "ai", "fields": {"name": "Feature Architect"}})
         layout = get_event(c, "layout:updated")
         worker = next(s for s in layout["slots"] if s)
-        assert worker["profile"] == "feature-architect"
+        assert worker["type"] == "ai"
         assert worker["col"] == -2
         assert worker["row"] == 5
 
     def test_move_worker_to_coordinate_rejects_collision(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "profile": "code-reviewer"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         c.emit("worker:move", {"from": 0, "to_coord": {"col": 1, "row": 0}})
@@ -2891,9 +2901,9 @@ class TestWorkerEvents:
 
     def test_move_worker_group_updates_all_members_atomically(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "profile": "code-reviewer"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         c.emit("worker:move_group", {"moves": [
@@ -2937,11 +2947,11 @@ class TestWorkerEvents:
 
     def test_move_worker_group_rejects_external_coordinate_collision(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "profile": "code-reviewer"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 6, "row": 2}, "profile": "test-writer"})
+        c.emit("worker:add", {"coord": {"col": 6, "row": 2}, "type": "ai", "fields": {"name": "Test Writer"}})
         c.get_received()
 
         c.emit("worker:move_group", {"moves": [
@@ -2954,9 +2964,9 @@ class TestWorkerEvents:
 
     def test_configure_many_updates_all_workers(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "profile": "code-reviewer"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         c.emit("worker:configure_many", {"slots": [0, 1], "fields": {"paused": True}})
@@ -3017,9 +3027,9 @@ class TestWorkerEvents:
 
     def test_remove_many_removes_all_requested_workers(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "profile": "code-reviewer"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         c.emit("worker:remove_many", {"slots": [0, 1]})
@@ -3029,9 +3039,9 @@ class TestWorkerEvents:
 
     def test_duplicate_group_preserves_relative_coordinates(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"coord": {"col": 1, "row": 1}, "profile": "code-reviewer"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 1}, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         c.emit("worker:duplicate_group", {"slots": [0, 1]})
@@ -3070,7 +3080,7 @@ class TestWorkerEvents:
 
     def test_paste_worker_rejects_occupied_coord_without_replace(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 0, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
         c.emit("worker:paste", {
             "coord": {"col": 0, "row": 0},
@@ -3083,7 +3093,7 @@ class TestWorkerEvents:
 
     def test_paste_worker_replaces_existing_when_replace_flag_set(self, client):
         c, _ = client
-        c.emit("worker:add", {"coord": {"col": 2, "row": 3}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 2, "row": 3}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
         c.emit("worker:paste", {
             "coord": {"col": 2, "row": 3},
@@ -3462,7 +3472,7 @@ class TestWorkerEvents:
 
     def test_paste_worker_group_rejects_on_any_collision(self, client):
         c, app = client
-        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "profile": "feature-architect"})
+        c.emit("worker:add", {"coord": {"col": 1, "row": 0}, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
         c.emit("worker:paste_group", {"items": [
             {"coord": {"col": 0, "row": 0}, "worker": {
@@ -3488,7 +3498,7 @@ class TestWorkerEvents:
 
     def test_configure_worker(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {
@@ -3505,13 +3515,7 @@ class TestWorkerEvents:
     def test_configure_at_time_activation(self, client):
         c, app = client
         # Add a worker first
-        c.emit("profile:create", {
-            "id": "timer-test", "name": "Timer Test",
-            "default_agent": "claude", "default_model": "sonnet",
-            "color_hint": "blue", "expertise_prompt": "Timer test.",
-        })
-        c.get_received()
-        c.emit("worker:add", {"slot": 0, "profile": "timer-test"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Timer Test"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {
@@ -3527,13 +3531,7 @@ class TestWorkerEvents:
 
     def test_configure_on_interval_activation(self, client):
         c, app = client
-        c.emit("profile:create", {
-            "id": "interval-test", "name": "Interval Test",
-            "default_agent": "claude", "default_model": "sonnet",
-            "color_hint": "blue", "expertise_prompt": "Interval test.",
-        })
-        c.get_received()
-        c.emit("worker:add", {"slot": 0, "profile": "interval-test"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Interval Test"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {
@@ -3545,17 +3543,10 @@ class TestWorkerEvents:
         assert worker["activation"] == "on_interval"
         assert worker["trigger_interval_minutes"] == 30
 
-    def test_add_worker_invalid_profile(self, client):
-        c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "nonexistent"})
-        err = get_event(c, "error")
-        assert err is not None
-        assert "not found" in err["message"]
-
     def test_configure_worker_disposition(self, client):
         """Worker disposition can be set to a worker: target."""
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {
@@ -3566,7 +3557,7 @@ class TestWorkerEvents:
 
     def test_configure_worker_normalizes_legacy_claude_haiku_model(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {
@@ -3577,13 +3568,13 @@ class TestWorkerEvents:
 
     def test_new_ai_workers_default_to_untrusted_mode(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         layout = get_event(c, "layout:updated")
         assert layout["slots"][0]["trust_mode"] == "untrusted"
 
     def test_configure_untrusted_worker_disables_auto_actions(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {
@@ -4172,22 +4163,6 @@ class TestConfigEvents:
         assert error is not None
         assert error["message"] == "prompt:update requires type 'workspace'"
         assert not os.path.exists(os.path.join(app.config["bp_dir"], "bullpen_prompt.md"))
-
-    def test_profile_create(self, client):
-        c, _ = client
-        c.emit("profile:create", {
-            "id": "custom",
-            "name": "Custom",
-            "default_agent": "claude",
-            "default_model": "sonnet",
-            "color_hint": "pink",
-            "expertise_prompt": "Custom worker.",
-        })
-        profiles = get_event(c, "profiles:updated")
-        assert profiles is not None
-        ids = {p["id"] for p in profiles}
-        assert "custom" in ids
-
 
 class TestProjectEvents:
     def test_project_new_writes_current_mcp_runtime_config(self, client):

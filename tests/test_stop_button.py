@@ -319,7 +319,7 @@ def _errors(c):
 
 
 def _add_worker(c, slot):
-    c.emit("worker:add", {"slot": slot, "profile": "feature-architect"})
+    c.emit("worker:add", {"slot": slot, "type": "ai", "fields": {"name": "Feature Architect"}})
     c.get_received()
 
 

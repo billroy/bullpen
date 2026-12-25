@@ -32,7 +32,6 @@ from server.archive_transport import (
 from server.events import register_events
 from server.init import init_workspace
 from server.persistence import read_json, write_json, read_frontmatter
-from server.profiles import list_profiles
 from server.scheduler import Scheduler
 from server.teams import list_teams
 from server.worker_types import ViewerContext, normalize_layout, serialize_layout
@@ -750,7 +749,6 @@ def load_state(bp_dir, workspace, workspace_display=None):
                 task = {**meta, "id": slug or fname[:-3], "body": body}
                 tasks.append(task)
 
-    profiles = list_profiles(bp_dir)
     teams = list_teams(bp_dir)
 
     return {
@@ -758,6 +756,5 @@ def load_state(bp_dir, workspace, workspace_display=None):
         "config": config,
         "layout": layout,
         "tasks": tasks,
-        "profiles": profiles,
         "teams": teams,
     }

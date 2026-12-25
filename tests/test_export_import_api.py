@@ -119,7 +119,6 @@ def test_import_inspect_detects_workspace_archive(tmp_workspace):
         "workers": 1,
         "tickets": 1,
         "archived_tickets": 1,
-        "profiles": 1,
         "includes_project_files": False,
     }
 

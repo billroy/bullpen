@@ -15,11 +15,10 @@ from server.operation_journal import (
     rollback_operation,
 )
 from server.persistence import read_json, write_json
-from server.profiles import get_profile, create_profile
 from server.worker_types import copy_worker_slot, normalize_layout
 
 _AI_TRANSFER_FIELDS = {
-    "type", "profile", "name", "agent", "model", "activation", "disposition",
+    "type", "name", "agent", "model", "activation", "disposition",
     "watch_column", "expertise_prompt", "trust_mode", "max_retries", "use_worktree",
     "auto_commit", "auto_pr", "trigger_time", "trigger_interval_minutes",
     "trigger_every_day", "color", "avatar",
@@ -90,10 +89,10 @@ def _worker_is_busy(worker):
 
 
 def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id,
-                    dest_slot, mode, copy_profile=False):
+                    dest_slot, mode):
     """Copy or move a worker between workspaces.
 
-    Returns dict with ``ok``, ``dest_slot``, ``profile_copied``, and ``warnings``.
+    Returns dict with ``ok``, ``dest_slot``, and ``warnings``.
     Raises ``TransferError`` on validation failure.
     """
     if source_workspace_id == dest_workspace_id:
@@ -233,41 +232,6 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
                     f"watch_column '{watch_col}' does not exist in destination workspace"
                 )
 
-        # --- Profile handling ---
-        profile_copied = False
-        profile_data_to_copy = None
-        profile_restore_path = None
-        profile_id = clone.get("profile")
-        if profile_id and copy_profile:
-            src_profile = get_profile(src_ws.bp_dir, profile_id)
-            if src_profile:
-                dst_profile = get_profile(dst_ws.bp_dir, profile_id)
-                if dst_profile is None:
-                    # Copy profile to destination (strip workspaceId if present)
-                    profile_data = dict(src_profile)
-                    profile_data.pop("workspaceId", None)
-                    profile_data_to_copy = profile_data
-                    profile_restore_path = os.path.join(dst_ws.bp_dir, "profiles", f"{profile_id}.json")
-                    profile_copied = True
-                else:
-                    warnings.append(
-                        f"profile '{profile_id}' already exists in destination; skipped"
-                    )
-            else:
-                warnings.append(
-                    f"profile '{profile_id}' not found in source workspace"
-                )
-        elif profile_id and not copy_profile:
-            # Check if profile exists in destination; warn if not
-            src_profile = get_profile(src_ws.bp_dir, profile_id)
-            if src_profile:
-                dst_profile = get_profile(dst_ws.bp_dir, profile_id)
-                if dst_profile is None:
-                    warnings.append(
-                        f"profile '{profile_id}' does not exist in destination "
-                        f"and was not copied"
-                    )
-
         # --- Write destination first (atomic move safety) ---
         dst_slots[target_slot] = clone
         dst_formula_indices = {
@@ -290,8 +254,6 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
             {"path": dst_layout_path, "content": dst_layout_before},
             {"path": src_layout_path, "content": src_layout_before},
         ]
-        if profile_restore_path:
-            restore_files.append({"path": profile_restore_path, "content": None})
         try:
             operation_path = begin_operation(
                 src_ws.bp_dir,
@@ -308,8 +270,6 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
             raise TransferError("transfer could not prepare its recovery journal", 500) from exc
         phase = "destination"
         try:
-            if profile_data_to_copy is not None:
-                create_profile(dst_ws.bp_dir, profile_data_to_copy)
             write_json(dst_layout_path, normalize_layout(dst_layout, config=dst_config))
             # --- Clear source on move ---
             if mode == "move":
@@ -355,6 +315,5 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
     return {
         "ok": True,
         "dest_slot": target_slot,
-        "profile_copied": profile_copied,
         "warnings": warnings,
     }

@@ -51,7 +51,9 @@ def export_workspace_zip_bytes(ws):
     mem = BytesIO()
     with zipfile.ZipFile(mem, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if os.path.isdir(ws.bp_dir):
-            for root, _dirs, files in os.walk(ws.bp_dir):
+            for root, dirs, files in os.walk(ws.bp_dir):
+                if root == ws.bp_dir and "profiles" in dirs:
+                    dirs.remove("profiles")
                 for filename in files:
                     full_path = os.path.join(root, filename)
                     rel_path = os.path.relpath(full_path, ws.path).replace(os.sep, "/")
@@ -71,7 +73,9 @@ def export_all_zip_bytes(manager):
         for ws in manager.all_workspaces():
             if not os.path.isdir(ws.bp_dir):
                 continue
-            for root, _dirs, files in os.walk(ws.bp_dir):
+            for root, dirs, files in os.walk(ws.bp_dir):
+                if root == ws.bp_dir and "profiles" in dirs:
+                    dirs.remove("profiles")
                 for filename in files:
                     full_path = os.path.join(root, filename)
                     rel_path = os.path.relpath(full_path, ws.bp_dir).replace(os.sep, "/")
@@ -192,7 +196,6 @@ def _workspace_archive_summary(payload_root):
         raise ValueError("Workspace archive contains invalid layout.json")
     tasks_dir = os.path.join(payload_root, "tasks")
     archive_dir = os.path.join(tasks_dir, "archive")
-    profiles_dir = os.path.join(payload_root, "profiles")
 
     def _count_files(directory, suffix):
         if not os.path.isdir(directory):
@@ -210,7 +213,6 @@ def _workspace_archive_summary(payload_root):
         "workers": sum(1 for slot in (slots or []) if isinstance(slot, dict)),
         "tickets": _count_files(tasks_dir, ".md"),
         "archived_tickets": _count_files(archive_dir, ".md"),
-        "profiles": _count_files(profiles_dir, ".json"),
         "includes_project_files": False,
     }
 
@@ -319,7 +321,11 @@ def import_workspace_archive_create(app, fileobj, *, name, parent_dir):
                 payload_root = workspace_payload_root(tmp_dir)
                 if not payload_root:
                     raise ValueError("Archive does not contain a workspace .bullpen payload")
-                shutil.copytree(payload_root, os.path.join(staging, ".bullpen"))
+                shutil.copytree(
+                    payload_root,
+                    os.path.join(staging, ".bullpen"),
+                    ignore=lambda path, names: {"profiles"} if path == payload_root else set(),
+                )
         _quarantine_imported_workspace(os.path.join(staging, ".bullpen"), display_name)
         init_workspace(staging)
         _reserve_import_destination(destination)

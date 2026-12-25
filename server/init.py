@@ -1,7 +1,6 @@
 """First-time .bullpen/ initialization."""
 
 import os
-import shutil
 
 from server.config_migrations import (
     CURRENT_CONFIG_SCHEMA_VERSION,
@@ -55,20 +54,6 @@ DEFAULT_CONFIG = {
 }
 
 DEFAULT_LAYOUT = {"slots": []}
-REQUIRED_DEFAULT_PROFILES = ("unconfigured-worker.json",)
-
-
-def _default_profiles_dir():
-    return os.path.join(os.path.dirname(os.path.dirname(__file__)), "profiles")
-
-
-def _copy_profile_if_missing(src_dir, dst_dir, filename):
-    src = os.path.join(src_dir, filename)
-    dst = os.path.join(dst_dir, filename)
-    if os.path.exists(dst) or not os.path.isfile(src):
-        return False
-    shutil.copy2(src, dst)
-    return True
 
 
 def init_workspace(workspace):
@@ -76,7 +61,7 @@ def init_workspace(workspace):
     bp = os.path.join(workspace, ".bullpen")
 
     # Create directories
-    for d in ["tasks", "profiles", "teams", "logs"]:
+    for d in ["tasks", "teams", "logs"]:
         os.makedirs(os.path.join(bp, d), exist_ok=True)
 
     # .gitignore for logs
@@ -106,19 +91,5 @@ def init_workspace(workspace):
     prompt_path = os.path.join(bp, "workspace_prompt.md")
     if not os.path.exists(prompt_path):
         atomic_write(prompt_path, "")
-
-    # Copy default profiles if profiles dir is empty.
-    # If this is an older workspace with custom/partial profiles, backfill
-    # required defaults introduced by newer Bullpen versions.
-    profiles_dir = os.path.join(bp, "profiles")
-    src_profiles = _default_profiles_dir()
-    if os.path.isdir(src_profiles):
-        if not os.listdir(profiles_dir):
-            for f in os.listdir(src_profiles):
-                if f.endswith(".json"):
-                    shutil.copy2(os.path.join(src_profiles, f), profiles_dir)
-        else:
-            for filename in REQUIRED_DEFAULT_PROFILES:
-                _copy_profile_if_missing(src_profiles, profiles_dir, filename)
 
     return bp

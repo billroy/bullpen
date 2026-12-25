@@ -4,7 +4,6 @@ const WorkerTransferModal = {
   data() {
     return {
       selectedWorkspaceId: null,
-      copyProfile: false,
     };
   },
   template: `
@@ -27,10 +26,6 @@ const WorkerTransferModal = {
                 {{ p.name }}
               </option>
             </select>
-          </label>
-          <label v-if="worker.profile" class="form-label" style="display: flex; align-items: center; gap: 8px; margin-top: 8px;">
-            <input type="checkbox" v-model="copyProfile">
-            Copy worker profile to destination
           </label>
           <div v-if="worker.type === 'shell' || worker.type === 'service'" class="shell-warning" style="margin-top: 12px;">
             <strong>{{ worker.type === 'service' ? 'Service' : 'Shell' }} worker:</strong> the command and env values transfer
@@ -66,7 +61,6 @@ const WorkerTransferModal = {
     visible(v) {
       if (v) {
         this.selectedWorkspaceId = null;
-        this.copyProfile = false;
         this.$nextTick(() => {
           if (this.$refs.overlay) this.$refs.overlay.focus();
         });
@@ -83,7 +77,6 @@ const WorkerTransferModal = {
         dest_workspace_id: this.selectedWorkspaceId,
         dest_slot: null,
         mode: this.mode,
-        copy_profile: this.copyProfile,
       });
     },
   },

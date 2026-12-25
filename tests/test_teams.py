@@ -39,7 +39,8 @@ class TestTeams:
 
         loaded = load_team(bp_dir, "my-team")
         assert loaded is not None
-        assert loaded["slots"][0]["profile"] == "feature-architect"
+        assert "profile" not in loaded["slots"][0]
+        assert loaded["slots"][0]["expertise_prompt"] == "You are..."
         assert loaded["slots"][1] is None
 
     def test_save_strips_task_queue(self, bp_dir):

@@ -30,11 +30,10 @@ function saveStoredWorkerGridViewportOrigins(origins) {
 }
 
 const BullpenTab = {
-  UNCONFIGURED_PROFILE_ID: 'unconfigured-worker',
   HEADER_WIDTH: 40,
   HEADER_HEIGHT: 24,
   MINIMAP_HEADER_PX: 30,
-  props: ['layout', 'config', 'profiles', 'tasks', 'taskById', 'workspace', 'workspaceId', 'multipleWorkspaces', 'minimapCollapsed'],
+  props: ['layout', 'config', 'tasks', 'taskById', 'workspace', 'workspaceId', 'multipleWorkspaces', 'minimapCollapsed'],
   emits: ['add-worker', 'configure-worker', 'select-task', 'open-focus', 'transfer-worker', 'set-minimap-collapsed'],
   components: {
     WorkerCard,
@@ -53,7 +52,6 @@ const BullpenTab = {
       showHelp: false,
       selectedAddCoord: null,
       pendingWorkerAdd: null,
-      pendingWorkerAddTimer: null,
       hoveredCoord: null,
       selectedCell: null,
       selectionAnchor: null,
@@ -434,12 +432,9 @@ const BullpenTab = {
             </button>
           </div>
           <div v-if="libraryMode === 'ai'" class="modal-body profile-library">
-            <div v-for="p in sortedProfiles" :key="p.id"
-                 class="profile-item"
-                 @click="addFromLibrary(p.id)">
-              <span class="profile-name">{{ p.name }}</span>
-              <span class="profile-agent">{{ p.default_agent }}/{{ p.default_model }}</span>
-            </div>
+            <button type="button" class="btn" @click="createWorkerAndOpenConfig({ type: 'ai' })">
+              Add AI Worker
+            </button>
           </div>
           <div v-else-if="libraryMode === 'shell'" class="modal-body profile-library">
             <div class="profile-item profile-item--blank"
@@ -713,14 +708,6 @@ const BullpenTab = {
       const y = (rect?.top || 0) + this.headerHeight + p.y + this.rowHeightForRow(this.ghostCell.row) / 2;
       return { position: 'fixed', top: y + 'px', left: x + 'px' };
     },
-    sortedProfiles() {
-      const pin = this.$options.UNCONFIGURED_PROFILE_ID;
-      return (this.profiles || []).slice().sort((a, b) => {
-        if (a?.id === pin && b?.id !== pin) return -1;
-        if (b?.id === pin && a?.id !== pin) return 1;
-        return (a?.name || '').localeCompare(b?.name || '');
-      });
-    },
     platformShellExamples() {
       const isWin = (navigator.platform || '').toLowerCase().includes('win');
       const current = isWin ? 'windows' : 'posix';
@@ -863,6 +850,7 @@ const BullpenTab = {
       this.emptyMenuAnchorPos = null;
     },
     workspaceId() {
+      this.pendingWorkerAdd = null;
       this.restoreWorkspaceViewportOrigin();
     },
     workspace: {
@@ -903,7 +891,7 @@ const BullpenTab = {
     this._teardownCardVerticalResizeListeners?.();
     window.removeEventListener('resize', this.repositionEmptyMenuWithinViewport);
     window.removeEventListener('scroll', this.repositionEmptyMenuWithinViewport, true);
-    if (this.pendingWorkerAddTimer) clearTimeout(this.pendingWorkerAddTimer);
+    this.pendingWorkerAdd = null;
   },
   methods: {
     clampColumnWidth(value) {
@@ -2076,41 +2064,37 @@ const BullpenTab = {
       this.selectedAddCoord = null;
       this.$nextTick(() => this.$refs.viewport?.focus());
     },
-    clearPendingWorkerAdd() {
-      if (this.pendingWorkerAddTimer) {
-        clearTimeout(this.pendingWorkerAddTimer);
-        this.pendingWorkerAddTimer = null;
-      }
-      this.pendingWorkerAdd = null;
-    },
     resolvePendingWorkerAdd() {
       const pending = this.pendingWorkerAdd;
-      if (!pending?.coord) return;
+      if (!pending?.coord || !Number.isInteger(pending.slot)) return;
       const item = this.itemAtCoord(pending.coord);
-      if (!item) return;
-      if (pending.type && item.worker?.type !== pending.type) return;
-      this.clearPendingWorkerAdd();
+      if (!item || item.slotIndex !== pending.slot || item.worker?.type !== pending.type) return;
+      this.pendingWorkerAdd = null;
       this.$emit('configure-worker', item.slotIndex);
     },
-    createWorkerAndOpenConfig({ type, profile, fields }) {
+    createWorkerAndOpenConfig({ type, fields }) {
       if (this.pendingWorkerAdd) return;
-      const coord = this.selectedAddCoord ? { ...this.selectedAddCoord } : null;
-      this.pendingWorkerAdd = { coord, type };
-      if (this.pendingWorkerAddTimer) clearTimeout(this.pendingWorkerAddTimer);
-      this.pendingWorkerAddTimer = setTimeout(() => {
-        this.pendingWorkerAddTimer = null;
-        this.pendingWorkerAdd = null;
-      }, 5000);
+      const coord = { ...this.selectedAddCoord };
+      const onAdded = (result) => {
+        if (this.pendingWorkerAdd?.onAdded !== onAdded) return;
+        if (result?.workspaceId !== this.workspaceId || !Number.isInteger(result?.slot)) {
+          this.pendingWorkerAdd = null;
+          return;
+        }
+        this.pendingWorkerAdd.slot = result.slot;
+        this.$nextTick(() => {
+          this.resolvePendingWorkerAdd();
+          if (this.pendingWorkerAdd?.onAdded === onAdded) this.pendingWorkerAdd = null;
+        });
+      };
+      this.pendingWorkerAdd = { coord, type, slot: null, onAdded };
       this.$emit('add-worker', {
         coord,
-        profile,
         type,
         fields,
+        onAdded,
       });
       this.closeLibrary();
-    },
-    addFromLibrary(profileId) {
-      this.createWorkerAndOpenConfig({ profile: profileId, type: 'ai' });
     },
     addShellWorker(example) {
       const fields = { name: 'Shell worker', activation: 'on_drop' };
@@ -2181,7 +2165,7 @@ const BullpenTab = {
       return idx >= 0 ? idx : slots.length;
     },
     workerFieldsForClipboard(worker) {
-      const fields = ['type', 'profile', 'name', 'note', 'agent', 'model', 'activation', 'disposition', 'watch_column', 'expertise_prompt', 'trust_mode',
+      const fields = ['type', 'name', 'note', 'agent', 'model', 'activation', 'disposition', 'watch_column', 'expertise_prompt', 'trust_mode',
         'max_retries', 'use_worktree', 'auto_commit', 'auto_pr', 'trigger_time', 'trigger_interval_minutes',
         'trigger_every_day', 'command', 'cwd', 'timeout_seconds', 'ticket_delivery', 'env',
         'pre_start', 'ticket_action', 'start_when_bullpen_starts', 'startup_grace_seconds', 'startup_timeout_seconds',

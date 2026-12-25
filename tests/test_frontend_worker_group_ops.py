@@ -252,7 +252,8 @@ def test_bullpen_tab_pastes_group_workers_with_relative_offsets():
 def test_bullpen_tab_worker_clipboard_preserves_shell_fields():
     text = _read("static/components/BullpenTab.js")
     assert "workerFieldsForClipboard(worker)" in text
-    assert "'type', 'profile'" in text
+    assert "'type', 'profile'" not in text
+    assert "'type', 'name', 'note', 'agent', 'model'" in text
     assert "'command', 'cwd', 'timeout_seconds', 'ticket_delivery', 'env'" in text
     assert "'pre_start', 'ticket_action', 'start_when_bullpen_starts', 'startup_grace_seconds', 'startup_timeout_seconds'" in text
     assert "'health_type', 'health_url', 'health_command', 'health_interval_seconds'" in text

@@ -13,14 +13,15 @@ def _read(rel_path: str) -> str:
 def test_worker_library_creation_waits_for_layout_echo_before_configuring():
     text = _read("static/components/BullpenTab.js")
 
-    assert "createWorkerAndOpenConfig({ type, profile, fields })" in text
+    assert "createWorkerAndOpenConfig({ type, fields })" in text
     assert "pendingWorkerAdd: null" in text
     assert "resolvePendingWorkerAdd()" in text
     assert "this.$emit('configure-worker', item.slotIndex);" in text
     assert "this.$emit('configure-worker', slot);" not in text
     assert "if (this.pendingWorkerAdd) return;" in text
-    assert "this.pendingWorkerAddTimer = setTimeout(() => {" in text
-    assert "this.createWorkerAndOpenConfig({ profile: profileId, type: 'ai' });" in text
+    assert "item.slotIndex !== pending.slot" in text
+    assert "result?.workspaceId !== this.workspaceId" in text
+    assert "createWorkerAndOpenConfig({ type: 'ai' })" in text
     assert "this.createWorkerAndOpenConfig({" in text
     assert "type: 'shell'," in text
     assert "type: 'service'," in text

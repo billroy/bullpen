@@ -5302,6 +5302,24 @@ body.worker-singleton-dragging * {
   flex: 1;
 }
 
+.worker-shared-settings {
+  display: contents;
+}
+
+.worker-run-settings-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.worker-run-settings-summary .form-hint {
+  margin-left: 6px;
+}
+
+.worker-run-settings[open] > :not(summary) {
+  margin-top: 12px;
+}
+
 .worker-trigger-row {
   flex-wrap: wrap;
   align-items: flex-start;

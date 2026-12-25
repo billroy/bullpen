@@ -33,7 +33,6 @@ const WorkspaceImportCreateModal = {
         ['Workers', Number(this.preview?.workers || 0)],
         ['Tickets', Number(this.preview?.tickets || 0)],
         ['Archived tickets', Number(this.preview?.archived_tickets || 0)],
-        ['Profiles', Number(this.preview?.profiles || 0)],
       ];
     },
     canSubmit() {

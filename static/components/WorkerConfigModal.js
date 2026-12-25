@@ -117,7 +117,7 @@ function cloneNotificationForm(raw) {
 
 const WorkerConfigModal = {
   props: ['worker', 'slotIndex', 'columns', 'workers', 'gridRows', 'gridCols', 'providerColors', 'defaultProviderColors', 'activeWorkspaceId', 'lastAiSelection', 'workspaceAgentTimeoutSeconds'],
-  emits: ['close', 'save', 'remove', 'save-profile'],
+  emits: ['close', 'save', 'remove'],
   data() {
     return {
       form: {},
@@ -285,6 +285,34 @@ const WorkerConfigModal = {
     } catch (_err) {}
   },
   computed: {
+    runTriggerLabel() {
+      return {
+        on_drop: 'On assignment',
+        on_queue: 'Watch column',
+        manual: 'Manual',
+        at_time: 'Scheduled time',
+        on_interval: 'Interval',
+        on_value_change: 'Value change',
+      }[this.form.activation] || this.form.activation;
+    },
+    runOutputLabel() {
+      const output = this.form.disposition;
+      if (output?.startsWith('worker:')) return output.slice('worker:'.length);
+      if (output?.startsWith('pass:')) return 'Pass ' + output.slice('pass:'.length);
+      if (output === 'random:') return this.form.random_name || 'Random worker';
+      return (this.columns || []).find(column => column.key === output)?.label || output;
+    },
+    showRunSettingsForInvalidConfig() {
+      if (!this.isAI || !this.form.disposition) return false;
+      const { activation, watch_column, trigger_time, trigger_interval_minutes, disposition } = this.form;
+      if (activation === 'on_queue' && !(this.columns || []).some(column => column.key === watch_column)) return true;
+      if (activation === 'at_time' && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(trigger_time)) return true;
+      if (activation === 'on_interval' && !(trigger_interval_minutes >= 1 && trigger_interval_minutes <= 1440)) return true;
+      if (disposition.startsWith('worker:')) {
+        return !this.otherWorkers.some(worker => worker.name === disposition.slice('worker:'.length));
+      }
+      return !disposition.includes(':') && !(this.columns || []).some(column => column.key === disposition);
+    },
     isShell() {
       return this.form.type === 'shell';
     },
@@ -659,10 +687,10 @@ const WorkerConfigModal = {
             </div>
           </template>
 
-          <!-- AI-only: expertise prompt, agent, model -->
+          <!-- AI-only: instructions, trust, provider, and model -->
           <template v-if="isAI">
             <label class="form-label">
-              Expertise Prompt
+              Instructions (optional)
               <textarea class="form-textarea" v-model="form.expertise_prompt" rows="5"></textarea>
             </label>
             <label class="form-label">
@@ -734,11 +762,6 @@ const WorkerConfigModal = {
                 <span class="form-hint">OpenCode model IDs are passed through as <code>provider/model</code>.</span>
               </label>
             </template>
-            <label class="form-label">
-              Timeout (seconds)
-              <input class="form-input" type="number" v-model.number="form.timeout_seconds" min="0" step="1">
-              <span class="form-hint">Use 0 for no timeout. New workers default to the workspace timeout.</span>
-            </label>
           </template>
 
           <!-- Shell-only: command, delivery, cwd, timeout, env -->
@@ -1172,130 +1195,144 @@ const WorkerConfigModal = {
             </div>
           </template>
 
-          <!-- Shared: activation, disposition, max retries -->
-          <div v-if="!isService && !isValue" class="form-row worker-trigger-row">
+          <component :is="isAI ? 'details' : 'div'" :class="isAI ? 'worker-run-settings' : 'worker-shared-settings'"
+                     :open="isAI && showRunSettingsForInvalidConfig">
+            <summary v-if="isAI" class="worker-run-settings-summary">
+              Run settings
+              <span class="form-hint">{{ runTriggerLabel }} · {{ runOutputLabel }} · {{ isUntrustedAI ? 'Untrusted' : 'Trusted' }}</span>
+            </summary>
+            <template v-if="isAI">
             <label class="form-label">
-              Input Trigger
-              <select class="form-select" v-model="form.activation">
-                <option value="on_drop">Auto on Assignment</option>
-                <option value="on_queue">On Queue (Watch Column)</option>
-                <option value="manual">Hold for Run</option>
-                <option value="at_time">At Time</option>
-                <option value="on_interval">On Interval</option>
-                <option v-if="canUseValueChangeTrigger" value="on_value_change">On Value Change</option>
-              </select>
+              Timeout (seconds)
+              <input class="form-input" type="number" v-model.number="form.timeout_seconds" min="0" step="1">
+              <span class="form-hint">Use 0 for no timeout. New workers default to the workspace timeout.</span>
             </label>
-            <label class="form-label" v-if="form.activation === 'on_queue'">
-              Watch Column
-              <select class="form-select" v-model="form.watch_column">
-                <option value="">None</option>
-                <option v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}</option>
-              </select>
-            </label>
-            <label class="form-label" v-if="form.activation === 'at_time'">
-              Trigger Time (HH:MM, local)
-              <input class="form-input" v-model="form.trigger_time" placeholder="09:00" pattern="\\d{2}:\\d{2}">
-            </label>
-            <label class="form-label form-label-inline" v-if="form.activation === 'at_time'">
-              <input type="checkbox" v-model="form.trigger_every_day">
-              Repeat every day
-            </label>
-            <label class="form-label" v-if="form.activation === 'on_interval'">
-              Interval (minutes)
-              <input class="form-input" type="number" v-model.number="form.trigger_interval_minutes" min="1" max="1440">
-            </label>
-            <label class="form-label form-label-inline" v-if="canPauseWorker">
-              <input type="checkbox" v-model="form.paused">
-              Paused
-            </label>
-          </div>
-          <div v-if="!isService && !isValue && canUseValueChangeTrigger && form.activation === 'on_value_change'" class="value-trigger-controls">
-            <label class="form-label value-trigger-value">
-              Value
-              <select class="form-select" v-model="valueTriggerSelection">
-                <option value="any:">Any Value</option>
-                <option v-for="option in valueTriggerOptions" :key="option.key" :value="option.key">{{ option.label }}</option>
-              </select>
-            </label>
-            <label class="form-label value-trigger-condition">
-              Condition
-              <select class="form-select" v-model="form.value_trigger_condition_operator">
-                <option value="any">Any change</option>
-                <option value="contains">Contains</option>
-                <option :value="'<'">&lt;</option>
-                <option :value="'<='">&lt;=</option>
-                <option value="==">==</option>
-                <option value=">">&gt;</option>
-                <option value=">=">&gt;=</option>
-              </select>
-            </label>
-            <label class="form-label value-trigger-comparison" v-if="valueTriggerConditionOperator !== 'any'">
-              Comparison Value
-              <input class="form-input" v-model="form.value_trigger_condition_value">
-              <span v-if="valueTriggerConditionHint" class="form-hint">{{ valueTriggerConditionHint }}</span>
-              <span v-if="valueTriggerConditionWarning" class="form-hint">{{ valueTriggerConditionWarning }}</span>
-            </label>
-            <label class="form-label value-trigger-cooldown">
-              Cooldown (seconds)
-              <input class="form-input" type="number" v-model.number="form.value_trigger_cooldown_seconds" min="0" max="86400">
-            </label>
-            <label class="form-label form-label-inline value-trigger-noop">
-              <input type="checkbox" v-model="form.value_trigger_fire_on_noop">
-              Fire on no-op writes
-            </label>
-          </div>
-          <div v-if="!isService && !isValue" class="form-row">
-            <label class="form-label">
-              {{ (isMarker || isNotification) ? 'Pass tickets to' : 'Output' }}
-              <select class="form-select" v-model="form.disposition">
-                <optgroup label="Columns">
+            </template>
+            <!-- Shared: activation, disposition, max retries -->
+            <div v-if="!isService && !isValue" class="form-row worker-trigger-row">
+              <label class="form-label">
+                Input Trigger
+                <select class="form-select" v-model="form.activation">
+                  <option value="on_drop">Auto on Assignment</option>
+                  <option value="on_queue">On Queue (Watch Column)</option>
+                  <option value="manual">Hold for Run</option>
+                  <option value="at_time">At Time</option>
+                  <option value="on_interval">On Interval</option>
+                  <option v-if="canUseValueChangeTrigger" value="on_value_change">On Value Change</option>
+                </select>
+              </label>
+              <label class="form-label" v-if="form.activation === 'on_queue'">
+                Watch Column
+                <select class="form-select" v-model="form.watch_column">
+                  <option value="">None</option>
                   <option v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}</option>
-                </optgroup>
-                <optgroup label="Workers" v-if="otherWorkers.length">
-                  <option v-for="w in otherWorkers" :key="'worker:' + w.name" :value="'worker:' + w.name">\u2192 {{ w.name }}</option>
-                </optgroup>
-                <optgroup label="Pass">
-                  <option value="pass:up" :disabled="!passAvailability.up">\u2191 Up</option>
-                  <option value="pass:down" :disabled="!passAvailability.down">\u2193 Down</option>
-                  <option value="pass:left" :disabled="!passAvailability.left">\u2190 Left</option>
-                  <option value="pass:right" :disabled="!passAvailability.right">\u2192 Right</option>
-                  <option value="pass:random" :disabled="!passAvailability.any">? Random Direction</option>
-                </optgroup>
-                <optgroup label="Random">
-                  <option value="random:">? Random Worker</option>
-                </optgroup>
-              </select>
-              <input v-if="form.disposition === 'random:'" class="form-input" v-model="form.random_name" placeholder="Worker name (blank matches all)" style="margin-top: 4px;">
-            </label>
-            <label v-if="!isMarker && !isNotification" class="form-label">
-              Max Retries
-              <select class="form-select" v-model.number="form.max_retries">
-                <option :value="0">0</option>
-                <option :value="1">1</option>
-                <option :value="2">2</option>
-                <option :value="3">3</option>
-              </select>
-            </label>
-          </div>
+                </select>
+              </label>
+              <label class="form-label" v-if="form.activation === 'at_time'">
+                Trigger Time (HH:MM, local)
+                <input class="form-input" v-model="form.trigger_time" placeholder="09:00" pattern="\\d{2}:\\d{2}">
+              </label>
+              <label class="form-label form-label-inline" v-if="form.activation === 'at_time'">
+                <input type="checkbox" v-model="form.trigger_every_day">
+                Repeat every day
+              </label>
+              <label class="form-label" v-if="form.activation === 'on_interval'">
+                Interval (minutes)
+                <input class="form-input" type="number" v-model.number="form.trigger_interval_minutes" min="1" max="1440">
+              </label>
+              <label class="form-label form-label-inline" v-if="canPauseWorker">
+                <input type="checkbox" v-model="form.paused">
+                Paused
+              </label>
+            </div>
+            <div v-if="!isService && !isValue && canUseValueChangeTrigger && form.activation === 'on_value_change'" class="value-trigger-controls">
+              <label class="form-label value-trigger-value">
+                Value
+                <select class="form-select" v-model="valueTriggerSelection">
+                  <option value="any:">Any Value</option>
+                  <option v-for="option in valueTriggerOptions" :key="option.key" :value="option.key">{{ option.label }}</option>
+                </select>
+              </label>
+              <label class="form-label value-trigger-condition">
+                Condition
+                <select class="form-select" v-model="form.value_trigger_condition_operator">
+                  <option value="any">Any change</option>
+                  <option value="contains">Contains</option>
+                  <option :value="'<'">&lt;</option>
+                  <option :value="'<='">&lt;=</option>
+                  <option value="==">==</option>
+                  <option value=">">&gt;</option>
+                  <option value=">=">&gt;=</option>
+                </select>
+              </label>
+              <label class="form-label value-trigger-comparison" v-if="valueTriggerConditionOperator !== 'any'">
+                Comparison Value
+                <input class="form-input" v-model="form.value_trigger_condition_value">
+                <span v-if="valueTriggerConditionHint" class="form-hint">{{ valueTriggerConditionHint }}</span>
+                <span v-if="valueTriggerConditionWarning" class="form-hint">{{ valueTriggerConditionWarning }}</span>
+              </label>
+              <label class="form-label value-trigger-cooldown">
+                Cooldown (seconds)
+                <input class="form-input" type="number" v-model.number="form.value_trigger_cooldown_seconds" min="0" max="86400">
+              </label>
+              <label class="form-label form-label-inline value-trigger-noop">
+                <input type="checkbox" v-model="form.value_trigger_fire_on_noop">
+                Fire on no-op writes
+              </label>
+            </div>
+            <div v-if="!isService && !isValue" class="form-row">
+              <label class="form-label">
+                {{ (isMarker || isNotification) ? 'Pass tickets to' : 'Output' }}
+                <select class="form-select" v-model="form.disposition">
+                  <optgroup label="Columns">
+                    <option v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}</option>
+                  </optgroup>
+                  <optgroup label="Workers" v-if="otherWorkers.length">
+                    <option v-for="w in otherWorkers" :key="'worker:' + w.name" :value="'worker:' + w.name">\u2192 {{ w.name }}</option>
+                  </optgroup>
+                  <optgroup label="Pass">
+                    <option value="pass:up" :disabled="!passAvailability.up">\u2191 Up</option>
+                    <option value="pass:down" :disabled="!passAvailability.down">\u2193 Down</option>
+                    <option value="pass:left" :disabled="!passAvailability.left">\u2190 Left</option>
+                    <option value="pass:right" :disabled="!passAvailability.right">\u2192 Right</option>
+                    <option value="pass:random" :disabled="!passAvailability.any">? Random Direction</option>
+                  </optgroup>
+                  <optgroup label="Random">
+                    <option value="random:">? Random Worker</option>
+                  </optgroup>
+                </select>
+                <input v-if="form.disposition === 'random:'" class="form-input" v-model="form.random_name" placeholder="Worker name (blank matches all)" style="margin-top: 4px;">
+              </label>
+              <label v-if="!isMarker && !isNotification" class="form-label">
+                Max Retries
+                <select class="form-select" v-model.number="form.max_retries">
+                  <option :value="0">0</option>
+                  <option :value="1">1</option>
+                  <option :value="2">2</option>
+                  <option :value="3">3</option>
+                </select>
+              </label>
+            </div>
 
-          <!-- AI-only: worktree / commit / PR -->
-          <div v-if="isAI" class="form-row">
-            <label class="form-label form-label-inline">
-              <input type="checkbox" v-model="form.use_worktree">
-              Use Git Worktree
-              <span class="form-hint">(isolate agent work in a separate branch)</span>
-            </label>
-            <label class="form-label form-label-inline">
-              <input type="checkbox" v-model="form.auto_commit" :disabled="isUntrustedAI">
-              Auto-Commit
-              <span class="form-hint">(commit agent changes on success)</span>
-            </label>
-            <label class="form-label form-label-inline">
-              <input type="checkbox" v-model="form.auto_pr" :disabled="isUntrustedAI || !form.use_worktree || !form.auto_commit">
-              Auto-PR
-              <span class="form-hint">(open PR after commit; requires worktree + auto-commit)</span>
-            </label>
-          </div>
+            <!-- AI-only: worktree / commit / PR -->
+            <div v-if="isAI" class="form-row">
+              <label class="form-label form-label-inline">
+                <input type="checkbox" v-model="form.use_worktree">
+                Use Git Worktree
+                <span class="form-hint">(isolate agent work in a separate branch)</span>
+              </label>
+              <label class="form-label form-label-inline">
+                <input type="checkbox" v-model="form.auto_commit" :disabled="isUntrustedAI">
+                Auto-Commit
+                <span class="form-hint">(commit agent changes on success)</span>
+              </label>
+              <label class="form-label form-label-inline">
+                <input type="checkbox" v-model="form.auto_pr" :disabled="isUntrustedAI || !form.use_worktree || !form.auto_commit">
+                Auto-PR
+                <span class="form-hint">(open PR after commit; requires worktree + auto-commit)</span>
+              </label>
+            </div>
+          </component>
 
           <div class="form-label">
             <span>Card Color</span>
@@ -1320,7 +1357,6 @@ const WorkerConfigModal = {
         <div class="modal-footer">
           <button class="btn btn-danger btn-sm" @click="onRemove">Remove Worker</button>
           <div class="modal-footer-right">
-            <button v-if="isAI" class="btn btn-sm" @click="onSaveProfile">Save as Profile</button>
             <button class="btn" @click="$emit('close')">Cancel</button>
             <button class="btn btn-primary" @click="onSave">Save</button>
           </div>
@@ -1919,16 +1955,5 @@ const WorkerConfigModal = {
     onRestoreDefaultColor() {
       this.form.color = '';
     },
-    onSaveProfile() {
-      const id = this.form.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
-      this.$emit('save-profile', {
-        id,
-        name: this.form.name,
-        default_agent: this.form.agent,
-        default_model: this.form.model,
-        color_hint: 'gray',
-        expertise_prompt: this.form.expertise_prompt,
-      });
-    }
   }
 };

@@ -80,7 +80,7 @@ class TestHappyPath:
         task_id = task["id"]
 
         # 2. Add a worker
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         layout = get_event(c, "layout:updated")
         assert layout["slots"][0] is not None
         assert layout["slots"][0]["name"] == "Feature Architect"
@@ -129,9 +129,9 @@ class TestTeamWorkflow:
         c, app = client
 
         # Add workers
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
-        c.emit("worker:add", {"slot": 1, "profile": "code-reviewer"})
+        c.emit("worker:add", {"slot": 1, "type": "ai", "fields": {"name": "Code Reviewer"}})
         c.get_received()
 
         # Save as team
@@ -186,7 +186,7 @@ class TestSecurityValidation:
 
     def test_invalid_agent_rejected(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
         c.emit("worker:configure", {"slot": 0, "fields": {"agent": "chatgpt"}})
         err = get_event(c, "error")
@@ -378,7 +378,7 @@ class TestWorkerManagement:
 
     def test_move_worker(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:move", {"from": 0, "to": 5})
@@ -389,7 +389,7 @@ class TestWorkerManagement:
 
     def test_configure_worker(self, client):
         c, _ = client
-        c.emit("worker:add", {"slot": 0, "profile": "feature-architect"})
+        c.emit("worker:add", {"slot": 0, "type": "ai", "fields": {"name": "Feature Architect"}})
         c.get_received()
 
         c.emit("worker:configure", {"slot": 0, "fields": {

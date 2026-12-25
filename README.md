@@ -108,13 +108,13 @@ Claude model discovery uses a startup refresh, a one-hour process cache, and sin
 - **Commits tab** -- browse the git commit log for the workspace with full commit descriptions
 - **Commit diff viewer** -- click a commit row to open its full patch in a modal
 - **Multi-project** -- register multiple project directories, switch between them, with per-workspace state and activity badges; clone new projects directly from a Git URL via the Projects menu
-- **Inter-project worker transfer** -- copy or move individual workers or selected worker groups (optionally with profile copy) between registered workspaces
+- **Inter-project worker transfer** -- copy or move individual workers or selected worker groups between registered workspaces
 - **Scheduling** -- workers can activate on a time schedule (at a specific time, or on an interval) or on queue events; pause/unpause individual workers
 - **Priority-aware queues** -- worker queues and watched-column claims prefer higher-priority tickets while preserving stable ordering within a priority
 - **Auto-commit & auto-PR** -- optionally commit agent output on success and open a pull request automatically
 - **Worktrees** -- agents can work in isolated git worktrees per task to avoid conflicts
 - **Worker handoff** -- chain workers by setting disposition to route completed tasks to the next worker
-- **Profiles** -- 25 built-in worker profiles (feature-architect, code-reviewer, test-writer, unconfigured-worker, etc.) with customizable expertise prompts; create custom profiles
+- **AI workers** -- add a worker with optional instructions and reuse configured workers through Duplicate, transfer, Bento, or Teams
 - **Teams** -- save and restore grid configurations
 - **Resizable left pane** -- drag the left pane width while preserving touch scrolling on iPad-style devices
 - **Ticket editing** -- edit ticket title, tags, and description inline; Cmd+Enter to save
@@ -165,7 +165,6 @@ server/
   terminal.py           # PTY-backed web terminal session manager
   persistence.py        # Atomic writes, custom frontmatter parser
   validation.py         # Input validation and sanitization
-  profiles.py           # Profile management
   teams.py              # Team save/load
   scheduler.py          # Time-based and interval-based worker activation
   workspace_manager.py  # Multi-project registry and workspace state
@@ -177,19 +176,24 @@ static/
   app.js                # Vue app setup, state management
   style.css             # Light/dark theme
   components/           # Vue components (KanbanTab, WorkerCard, FilesTab, LiveAgentChatTab, TerminalTab, etc.)
-profiles/               # 25 built-in worker profile JSON files
 tests/                  # 934 collected pytest tests
 ```
 
 ## How It Works
 
 1. **Create tickets** in the Inbox via the left pane quick-create input or the Kanban board
-2. **Add workers** to the grid by clicking empty slots and selecting a profile
+2. **Add workers** to the grid by clicking empty slots and selecting a worker type
 3. **Assign tickets** by dragging them from the Inbox onto a worker card, or queue multiple tickets
-4. **Start the worker** -- it assembles a prompt (workspace context + expertise + ticket body), invokes the CLI agent, and streams output in real time
+4. **Start the worker** -- it assembles a prompt (workspace context + optional instructions + ticket body), invokes the CLI agent, and streams output in real time
 5. **Monitor progress** -- click a running worker to open the Focus View with worker output
 6. **On completion**, the worker optionally auto-commits, opens a PR, and routes the ticket based on its disposition (Review, Done, or hand off to another worker)
 7. **On failure**, the worker retries with backoff, then moves the ticket to Blocked
+
+Existing AI workers retain the settings saved on their cards, including old role
+instructions. Older Bento packages and single-project ZIPs can still be imported.
+Profile attachments are kept in the original exports. To recover a project from
+an all-project ZIP, package the desired `workspaces/<id>/.bullpen/` directory as
+`.bullpen/` at the root of a new ZIP, then import it as a new project.
 8. **Scheduled workers** can activate on a timer (specific time or interval) to process queued tickets or create their own ephemeral tickets
 9. **Chat directly** with Claude, Codex, or Gemini via the Agent Chat tab, with conversations logged to tickets
 10. **Open additional chat tabs** as needed to run parallel conversations with separate session histories

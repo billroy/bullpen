@@ -9,7 +9,6 @@ from unittest.mock import patch
 from server.app import create_app, socketio
 from server.init import init_workspace
 from server.persistence import read_json, write_json
-from server.profiles import delete_profile, get_profile
 
 
 def _read_zip_json(data, path):
@@ -40,7 +39,7 @@ def _import_bento(client, data, **payload):
     return _received(client, "bento:imported")
 
 
-def test_export_single_worker_bento_includes_manifest_worker_and_profile(tmp_workspace):
+def test_export_single_worker_bento_omits_legacy_worker_profile(tmp_workspace):
     bp_dir = init_workspace(tmp_workspace)
     app = create_app(tmp_workspace, no_browser=True)
     client = socketio.test_client(app)
@@ -65,10 +64,6 @@ def test_export_single_worker_bento_includes_manifest_worker_and_profile(tmp_wor
             ]
         },
     )
-    write_json(
-        os.path.join(bp_dir, "profiles", "custom-worker.json"),
-        {"id": "custom-worker", "name": "Custom Worker", "workspaceId": "local"},
-    )
 
     exported = _export_worker(client, kind="worker", slot=0, request_id="export-worker-1")
 
@@ -80,16 +75,14 @@ def test_export_single_worker_bento_includes_manifest_worker_and_profile(tmp_wor
     assert manifest["format"] == "bento"
     assert manifest["profiles"][0]["id"] == "org.bullpen.share"
     assert manifest["bullpen"]["kind"] == "worker"
+    assert len(manifest["items"]) == 1
     worker_item = next(item for item in manifest["items"] if item["bullpen_type"] == "worker")
-    profile_item = next(item for item in manifest["items"] if item["bullpen_type"] == "profile")
     worker = _read_zip_json(exported["data"], worker_item["path"])
-    profile = _read_zip_json(exported["data"], profile_item["path"])
     assert worker["name"] == "Builder"
     assert worker["state"] == "idle"
     assert worker["task_queue"] == []
     assert "started_at" not in worker
-    assert profile["id"] == "custom-worker"
-    assert "workspaceId" not in profile
+    assert "profile" not in worker
 
 
 def test_export_worker_group_bento_preserves_relative_positions(tmp_workspace):
@@ -242,20 +235,14 @@ def test_bento_import_single_worker_adds_sanitized_dormant_worker(tmp_workspace)
             ]
         },
     )
-    write_json(
-        os.path.join(bp_dir, "profiles", "custom-worker.json"),
-        {"id": "custom-worker", "name": "Custom Worker", "workspaceId": "local"},
-    )
     exported = _export_worker(client, kind="worker", slot=0)
     write_json(os.path.join(bp_dir, "layout.json"), {"slots": []})
-    os.unlink(os.path.join(bp_dir, "profiles", "custom-worker.json"))
 
     imported = _import_bento(client, exported["data"])
 
     layout = read_json(os.path.join(bp_dir, "layout.json"))
     worker = layout["slots"][0]
-    profile = read_json(os.path.join(bp_dir, "profiles", "custom-worker.json"))
-    assert imported["imported"] == {"workers": 1, "profiles": 1}
+    assert imported["imported"] == {"workers": 1}
     assert imported["slots"] == [0]
     assert worker["name"] == "Builder"
     assert worker["command"] == ""
@@ -265,8 +252,7 @@ def test_bento_import_single_worker_adds_sanitized_dormant_worker(tmp_workspace)
     assert worker["state"] == "idle"
     assert worker["task_queue"] == []
     assert "started_at" not in worker
-    assert profile["id"] == "custom-worker"
-    assert "workspaceId" not in profile
+    assert "profile" not in worker
     capabilities = {entry["capability"] for entry in imported["sanitized"]}
     assert {"commands", "env", "git", "runtime"} <= capabilities
 
@@ -412,7 +398,7 @@ def test_bento_import_translates_and_recalculates_formula_group(tmp_workspace):
     assert [entry["value"] for entry in by_name["Formula"]["history"]] == [11]
 
 
-def test_bento_worker_import_rolls_back_created_profiles_when_layout_write_fails(tmp_workspace):
+def test_bento_worker_import_rolls_back_when_layout_write_fails(tmp_workspace):
     bp_dir = init_workspace(tmp_workspace)
     app = create_app(tmp_workspace, no_browser=True)
     client = socketio.test_client(app)
@@ -427,12 +413,7 @@ def test_bento_worker_import_rolls_back_created_profiles_when_layout_write_fails
             "row": 0,
         }]},
     )
-    write_json(
-        os.path.join(bp_dir, "profiles", "custom-worker.json"),
-        {"id": "custom-worker", "name": "Custom Worker"},
-    )
     exported = _export_worker(client, kind="worker", slot=0)
-    delete_profile(bp_dir, "custom-worker")
     write_json(os.path.join(bp_dir, "layout.json"), {"slots": []})
 
     with patch("server.bento_workers.write_json", side_effect=IOError("disk full")):
@@ -441,7 +422,7 @@ def test_bento_worker_import_rolls_back_created_profiles_when_layout_write_fails
     error = _received(client, "bento:error")
     assert error["code"] == "import-write-failed"
     assert read_json(os.path.join(bp_dir, "layout.json"))["slots"] == []
-    assert get_profile(bp_dir, "custom-worker") is None
+    assert not os.path.exists(os.path.join(bp_dir, "profiles"))
 
 
 def test_bento_import_preserve_reports_placement_conflict(tmp_workspace):
