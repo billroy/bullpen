@@ -59,6 +59,26 @@ def _wait_for_worker_threads(timeout=3.0):
     return False
 
 
+def _wait_for_stopped_pass(bp_dir, slot, task_id):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        with workers_mod._process_lock:
+            if (_processes.get((None, slot)) or {}).get("proc"):
+                break
+        time.sleep(0.02)
+    else:
+        pytest.fail("Worker subprocess did not start")
+
+    assert stop_worker(bp_dir, slot)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        usage = read_task(bp_dir, task_id).get("usage", [])
+        if usage and usage[-1].get("outcome") == "cancelled":
+            return
+        time.sleep(0.02)
+    pytest.fail("Stopped worker pass did not record telemetry")
+
+
 def test_agent_log_records_completion_reason(bp_dir):
     workers_mod._write_log(
         bp_dir,
@@ -423,7 +443,7 @@ class TestAssignTask:
         assert layout["slots"][worker_slot]["task_queue"][0] == urgent["id"]
         assert read_task(bp_dir, urgent["id"])["status"] == "in_progress"
         assert read_task(bp_dir, normal["id"])["status"] == "assigned"
-        stop_worker(bp_dir, worker_slot)
+        _wait_for_stopped_pass(bp_dir, worker_slot, urgent["id"])
 
 
 class TestWorkerReconcile:
@@ -1185,7 +1205,7 @@ class TestStartWorker:
         assert len(calls) == 1
         updated = read_task(bp_dir, task["id"])
         assert updated["status"] == "in_progress"
-        stop_worker(bp_dir, worker_slot)
+        _wait_for_stopped_pass(bp_dir, worker_slot, task["id"])
 
     def test_agent_output_appended(self, bp_dir, worker_slot):
         task = create_task(bp_dir, "Test task", description="Do something")
@@ -1513,7 +1533,7 @@ print(json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"
 
         start_worker(bp_dir, worker_slot)
         time.sleep(0.25)
-        stop_worker(bp_dir, worker_slot)
+        _wait_for_stopped_pass(bp_dir, worker_slot, task["id"])
         assert _wait_for_worker_threads()
 
         updated = read_task(bp_dir, task["id"])
@@ -1814,6 +1834,52 @@ def test_zero_agent_timeout_disables_watchdog(bp_dir, worker_slot):
         updated = read_task(bp_dir, task["id"])
     assert updated["status"] == "review"
     assert "Agent timed out" not in updated["body"]
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "timeout"])
+def test_worker_pass_records_delegation_and_usage(bp_dir, worker_slot, tmp_path, monkeypatch, outcome):
+    cli = tmp_path / "codex-probe"
+    events = [
+        {"type": "item.completed", "item": {
+            "type": "collab_tool_call" if outcome != "success" else "agent_message",
+            "tool": "spawn_agent", "receiver_thread_ids": ["child"], "text": "lookup result",
+        }},
+        {"type": "token_count", "usage": {"input_tokens": 12, "output_tokens": 3}},
+    ]
+    if outcome == "success":
+        events.append({"type": "turn.completed", "usage": {"input_tokens": 12, "output_tokens": 3}})
+    code = {
+        "success": "",
+        "failure": "raise SystemExit(1)",
+        "timeout": "time.sleep(30)",
+    }[outcome]
+    cli.write_text(
+        f"#!{sys.executable}\nimport json, time\n"
+        f"for event in {events!r}: print(json.dumps(event), flush=True)\n{code}\n"
+    )
+    cli.chmod(0o700)
+    monkeypatch.setenv("BULLPEN_CODEX_PATH", str(cli))
+    layout = _load_layout(bp_dir)
+    layout["slots"][worker_slot].update(agent="codex", model="gpt-5.4", timeout_seconds=1, max_retries=0)
+    write_json(os.path.join(bp_dir, "layout.json"), layout)
+    task = create_task(bp_dir, "Test worker pass telemetry")
+    assign_task(bp_dir, worker_slot, task["id"])
+    start_worker(bp_dir, worker_slot)
+
+    expected_status = "review" if outcome == "success" else "blocked"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        updated = read_task(bp_dir, task["id"])
+        if updated["status"] == expected_status:
+            break
+        time.sleep(0.02)
+    assert updated["status"] == expected_status
+    entry, = updated["usage"]
+    assert entry["delegation_count"] == (0 if outcome == "success" else 1)
+    assert entry["outcome"] == outcome
+    assert entry["input_tokens"] == 12
+    assert entry["output_tokens"] == 3
+    assert updated["tokens"] == 15
 
 
 class TestPromptAssembly:

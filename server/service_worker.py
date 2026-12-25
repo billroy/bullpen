@@ -625,7 +625,6 @@ def _run_service_order_thread(bp_dir, slot_index, task_id, worker_snapshot, sock
                 socketio,
                 agent_cwd=None,
                 ws_id=ws_id,
-                usage={},
                 disposition_override=worker_snapshot.get("disposition", "review"),
                 output_appender=lambda _worker: None,
                 allow_auto_actions=False,

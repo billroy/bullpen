@@ -25,12 +25,14 @@ from server.locks import write_lock as _write_lock
 from server.persistence import read_json, write_json, atomic_write
 from server.usage import (
     ACTIVE_TASK_TIME_FIELD,
-    TOKEN_FIELDS,
+    DelegationCounter,
     build_usage_entry,
     build_task_time_update,
     build_usage_update,
     elapsed_task_time_ms,
     extract_stream_usage_event,
+    merge_usage_dicts,
+    merge_usage_max,
     usage_to_legacy_tokens,
 )
 from server import tasks as task_mod
@@ -1093,7 +1095,7 @@ def _run_ai_worker(bp_dir, slot_index, socketio, ws_id, expected_task_id=None):
     thread = threading.Thread(
         target=_run_agent,
         args=(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, agent_cwd, socketio, ws_id, worktree_info),
-        kwargs={"run_id": run_id},
+        kwargs={"run_id": run_id, "model": model},
         daemon=True,
     )
     thread.start()
@@ -2492,7 +2494,6 @@ def _run_shell(bp_dir, slot_index, task_id, worker_snapshot, prepared, socketio,
                 socketio,
                 agent_cwd=None,
                 ws_id=ws_id,
-                usage={},
                 disposition_override=result.disposition,
                 output_appender=lambda _worker: None,
                 allow_auto_actions=False,
@@ -3083,23 +3084,6 @@ def _coerce_non_negative_int(value):
     return n
 
 
-def _merge_live_usage_max(base, extra):
-    """Merge normalized usage snapshots using per-field max values."""
-    merged = {}
-    for field in TOKEN_FIELDS:
-        best = None
-        for src in (base, extra):
-            if not isinstance(src, dict):
-                continue
-            n = _coerce_non_negative_int(src.get(field))
-            if n is None:
-                continue
-            best = n if best is None else max(best, n)
-        if best is not None:
-            merged[field] = best
-    return merged
-
-
 def _observe_provider_failure(adapter, line, proc, force_fail_message, stream="stdout"):
     if force_fail_message[0] is not None:
         return
@@ -3144,20 +3128,50 @@ def _apply_forced_provider_failure(result, error_message):
     }
 
 
-def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, workspace, socketio, ws_id=None, worktree_info=None, run_id=None):
+def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, workspace, socketio, ws_id=None, worktree_info=None, run_id=None, model=None):
     """Run agent subprocess with streaming stdout and handle completion."""
     runner = None
     env = None
     env_cleanup_path = None
+    started = time.monotonic()
+    delegation = DelegationCounter(adapter.name)
+    live_usage = {}
+    step_usage = {}
+    pass_recorded = False
+    deferred_timer = [None]
+
+    def _record_pass(outcome, usage=None):
+        nonlocal pass_recorded
+        if pass_recorded:
+            return
+        pass_recorded = True
+        if deferred_timer[0] is not None:
+            deferred_timer[0].cancel()
+        cancelled = _run_is_cancelled(runner.run_id if runner else run_id)
+        entry = build_usage_entry(
+            source="worker",
+            provider=adapter.name,
+            model=model,
+            slot=slot_index,
+            usage=usage or step_usage or live_usage,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            outcome="cancelled" if cancelled else outcome,
+            delegation_count=delegation.count,
+        )
+        with _write_lock:
+            task = task_mod.read_task(bp_dir, task_id)
+            if task:
+                task_mod.update_task(bp_dir, task_id, build_usage_update(task, entry))
+
     try:
         force_fail_message = [None]
-        live_usage = [{}]
         last_live_tokens = [None]
         last_live_emit_at = [0.0]
-        _deferred_timer = [None]
 
         def _emit_live_task_update(tokens):
             """Emit a live task snapshot with updated metrics."""
+            if pass_recorded:
+                return
             task = task_mod.read_task(bp_dir, task_id)
             if not task or task.get("status") != "in_progress":
                 return
@@ -3169,27 +3183,28 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
 
         def _deferred_emit():
             """Fire the pending token update after the throttle interval."""
-            _deferred_timer[0] = None
-            tokens = usage_to_legacy_tokens(live_usage[0])
+            deferred_timer[0] = None
+            tokens = usage_to_legacy_tokens(live_usage)
             if tokens <= 0:
                 return
             if last_live_tokens[0] is not None and tokens == last_live_tokens[0]:
                 return
             _emit_live_task_update(tokens)
 
-        def _maybe_emit_live_usage(line):
-            if not socketio:
-                return
-            try:
-                obj = json.loads((line or "").strip())
-            except json.JSONDecodeError:
-                return
-            live_update = extract_stream_usage_event(adapter.name, obj)
+        def _observe_usage(event):
+            nonlocal live_usage, step_usage
+            live_update = extract_stream_usage_event(adapter.name, event)
             if not live_update:
                 return
 
-            live_usage[0] = _merge_live_usage_max(live_usage[0], live_update)
-            tokens = usage_to_legacy_tokens(live_usage[0])
+            if adapter.name == "opencode":
+                # OpenCode reports step deltas. Keep their sum if a timeout
+                # prevents the adapter from parsing the final output.
+                step_usage = merge_usage_dicts(step_usage, live_update)
+            live_usage = merge_usage_max(live_usage, live_update)
+            if not socketio:
+                return
+            tokens = usage_to_legacy_tokens(live_usage)
             if tokens <= 0:
                 return
 
@@ -3200,18 +3215,18 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             elapsed = now - last_live_emit_at[0]
             if elapsed < LIVE_TOKEN_EMIT_INTERVAL_SECONDS:
                 # Throttled — schedule a deferred emit so this update is not lost.
-                if _deferred_timer[0] is None:
+                if deferred_timer[0] is None:
                     delay = LIVE_TOKEN_EMIT_INTERVAL_SECONDS - elapsed
                     t = threading.Timer(delay, _deferred_emit)
                     t.daemon = True
-                    _deferred_timer[0] = t
+                    deferred_timer[0] = t
                     t.start()
                 return
 
             # Cancel any pending deferred emit — we're emitting now.
-            if _deferred_timer[0] is not None:
-                _deferred_timer[0].cancel()
-                _deferred_timer[0] = None
+            if deferred_timer[0] is not None:
+                deferred_timer[0].cancel()
+                deferred_timer[0] = None
 
             _emit_live_task_update(tokens)
 
@@ -3223,7 +3238,14 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 env = prepared_env
             stdin_text = prompt if adapter.prompt_via_stdin() else None
             def _observe_agent_line(line, stream, proc):
-                _maybe_emit_live_usage(line)
+                if stream == "stdout":
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        event = None
+                    if isinstance(event, dict):
+                        delegation.observe(event)
+                        _observe_usage(event)
                 _observe_provider_failure(adapter, line, proc, force_fail_message, stream)
 
             runner = SubprocessRunner(
@@ -3244,6 +3266,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             )
             completed = runner.run()
         except FileNotFoundError:
+            _record_pass("failure")
             _on_agent_error(
                 bp_dir,
                 slot_index,
@@ -3261,6 +3284,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
         stderr = completed.stderr
 
         if completed.timed_out:
+            _record_pass("timeout")
             _on_agent_error(
                 bp_dir,
                 slot_index,
@@ -3277,6 +3301,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
         exit_code = completed.returncode
         result = adapter.parse_output(stdout, stderr, exit_code)
         result = _apply_forced_provider_failure(result, force_fail_message[0])
+        _record_pass("success" if result["success"] else "failure", result.get("usage"))
 
         # Log the invocation
         _write_log(bp_dir, slot_index, task_id, prompt, result)
@@ -3295,7 +3320,6 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 socketio,
                 workspace,
                 ws_id,
-                result.get("usage", {}),
                 run_id=runner.run_id if runner else run_id,
                 worktree_info=worktree_info,
             )
@@ -3318,6 +3342,8 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             )
 
     except RunCancelled:
+        if runner and runner.proc:
+            _record_pass("cancelled")
         # Stopped before launch: the Stop handler had no process or worktree
         # details to clean up, so this run does it.
         _consume_cancelled_run(runner.run_id if runner else run_id)
@@ -3327,6 +3353,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             except Exception:
                 logging.exception("worktree cleanup after cancelled start failed for %s", task_id)
     except Exception as e:
+        _record_pass("failure")
         _on_agent_error(
             bp_dir,
             slot_index,
@@ -3338,6 +3365,8 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             worktree_info=worktree_info,
         )
     finally:
+        if deferred_timer[0] is not None:
+            deferred_timer[0].cancel()
         if env_cleanup_path:
             try:
                 adapter.finalize_env(env, env_cleanup_path)
@@ -3545,7 +3574,6 @@ def _on_agent_success(
     socketio,
     agent_cwd=None,
     ws_id=None,
-    usage=None,
     disposition_override=None,
     output_appender=None,
     allow_auto_actions=True,
@@ -3562,23 +3590,6 @@ def _on_agent_success(
             worker = layout["slots"][slot_index]
             if not worker:
                 return
-
-            # Accumulate structured model usage and backward-compatible token totals.
-            if usage:
-                task = task_mod.read_task(bp_dir, task_id)
-                if task:
-                    usage_entry = build_usage_entry(
-                        source="worker",
-                        provider=worker.get("agent", ""),
-                        model=worker.get("model"),
-                        slot=slot_index,
-                        usage=usage,
-                        elapsed_ms=elapsed_task_time_ms(task.get(ACTIVE_TASK_TIME_FIELD)),
-                    )
-                    if usage_entry:
-                        usage_update = build_usage_update(task, usage_entry)
-                    if usage_update:
-                        task_mod.update_task(bp_dir, task_id, usage_update)
 
             _finalize_task_time(bp_dir, task_id)
 

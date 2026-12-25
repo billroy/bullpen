@@ -2,6 +2,7 @@
 
 from server.usage import (
     ACTIVE_TASK_TIME_FIELD,
+    DelegationCounter,
     TASK_TIME_FIELD,
     build_usage_entry,
     build_task_time_update,
@@ -15,6 +16,50 @@ from server.usage import (
     task_time_ms_value,
     usage_to_legacy_tokens,
 )
+
+
+def test_delegation_counter_deduplicates_confirmed_children():
+    claude = DelegationCounter("claude")
+    claude.observe({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Agent", "id": "call"},
+    ]}})
+    assert claude.count == 0
+    claude.observe({"type": "system", "subtype": "task_started", "task_type": "local_agent", "tool_use_id": "call"})
+    claude.observe({"type": "assistant", "parent_tool_use_id": "call"})
+    assert claude.count == 1
+
+    codex = DelegationCounter("codex")
+    for event_type in ("item.started", "item.completed"):
+        codex.observe({"type": event_type, "item": {
+            "type": "collab_tool_call", "tool": "spawn_agent", "receiver_thread_ids": ["child"],
+        }})
+    assert codex.count == 1
+
+    opencode = DelegationCounter("opencode")
+    opencode.observe({"type": "tool_use", "part": {
+        "tool": "subagent", "state": {"metadata": {"metadata": {"sessionID": "child"}}},
+    }})
+    opencode.observe({"type": "background_wait", "jobs": [{"kind": "subagent", "id": "child"}]})
+    opencode.observe({"type": "tool_use", "part": {
+        "tool": "task", "state": {"metadata": {"sessionId": "legacy-child"}},
+    }})
+    assert opencode.count == 2
+
+
+def test_pass_without_tokens_distinguishes_zero_from_unavailable():
+    counter = DelegationCounter("codex")
+    counter.observe({"type": "thread.started"})
+    assert counter.count is None
+    counter.observe({"type": "turn.completed"})
+    assert counter.count == 0
+
+    task = {}
+    for count in (0, None):
+        entry = build_usage_entry("worker", "codex", outcome="failure", delegation_count=count)
+        task = build_usage_update(task, entry)
+        assert task["tokens"] == 0
+        assert task["tokens_by_provider_model"] == []
+    assert [entry["delegation_count"] for entry in task["usage"]] == [0, None]
 
 
 def test_normalize_claude_shaped_usage_with_cache_fields():

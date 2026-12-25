@@ -227,7 +227,8 @@ def aggregate_tokens_by_provider_model(usage_entries):
 
     buckets = {}
     for item in usage_entries:
-        if not isinstance(item, dict):
+        usage = normalize_usage(item)
+        if not usage:
             continue
 
         provider, model = _bucket_provider_model(item.get("provider"), item.get("model"))
@@ -238,7 +239,7 @@ def aggregate_tokens_by_provider_model(usage_entries):
             if model:
                 bucket["model"] = model
 
-        merged = merge_usage_dicts(bucket, normalize_usage(item))
+        merged = merge_usage_dicts(bucket, usage)
         for field, value in merged.items():
             bucket[field] = value
         bucket["tokens"] = usage_to_legacy_tokens(bucket)
@@ -273,8 +274,8 @@ def extract_codex_usage_event(event_obj):
     # may carry per-item usage, giving us mid-execution token updates even
     # when periodic token_count events are absent.
     if evt_type == "item.completed":
-        item = event_obj.get("item", {})
-        usage = normalize_usage(item.get("usage", {}))
+        item = event_obj.get("item")
+        usage = normalize_usage(item.get("usage")) if isinstance(item, dict) else {}
         if not usage:
             usage = normalize_usage(event_obj.get("usage", {}))
         return usage
@@ -328,16 +329,93 @@ def extract_stream_usage_event(provider, event_obj):
     # Claude stream-json emits "assistant" events with message.usage after
     # each turn, giving us live token updates throughout execution.
     if provider == "claude" and evt_type == "assistant":
-        msg = event_obj.get("message", {})
-        return normalize_usage(msg.get("usage", {}))
+        msg = event_obj.get("message")
+        if isinstance(msg, dict):
+            return normalize_usage(msg.get("usage"))
 
     return {}
 
 
-def build_usage_entry(source, provider, model=None, slot=None, usage=None, occurred_at=None, elapsed_ms=None):
+class DelegationCounter:
+    """Count distinct native children observable in one worker's JSONL stream."""
+
+    def __init__(self, provider):
+        self.provider = provider
+        self._observed = False
+        self._children = set()
+        self._claude_agent_calls = set()
+
+    @property
+    def count(self):
+        return len(self._children) if self._observed else None
+
+    def _add_child(self, child_id):
+        if isinstance(child_id, str) and child_id:
+            self._children.add(child_id)
+            self._observed = True
+
+    def observe(self, event):
+        if not isinstance(event, dict):
+            return
+        kind = event.get("type")
+        if self.provider == "claude":
+            self._observe_claude(kind, event)
+        elif self.provider == "codex":
+            if kind == "turn.completed":
+                self._observed = True
+            item = event.get("item")
+            if kind in ("item.started", "item.updated", "item.completed") and isinstance(item, dict):
+                self._observed |= item.get("type") == "agent_message"
+                if item.get("type") == "collab_tool_call" and item.get("tool") == "spawn_agent":
+                    children = item.get("receiver_thread_ids")
+                    if isinstance(children, list):
+                        for child_id in children:
+                            self._add_child(child_id)
+        elif self.provider == "opencode":
+            if kind in ("text", "step_finish"):
+                self._observed = True
+            jobs = event.get("jobs")
+            if kind == "background_wait" and isinstance(jobs, list):
+                for job in jobs:
+                    if isinstance(job, dict) and job.get("kind") == "subagent":
+                        self._add_child(job.get("id"))
+            part = event.get("part")
+            if kind == "tool_use" and isinstance(part, dict):
+                self._observed = True
+                if part.get("tool") in ("subagent", "task"):
+                    state = part.get("state")
+                    metadata = state.get("metadata") if isinstance(state, dict) else None
+                    if isinstance(metadata, dict):
+                        inner = metadata.get("metadata")
+                        if isinstance(inner, dict):
+                            self._add_child(inner.get("sessionID"))
+                        self._add_child(metadata.get("sessionID") or metadata.get("sessionId"))
+
+    def _observe_claude(self, kind, event):
+        if kind == "system" and event.get("subtype") == "task_started" and event.get("task_type") == "local_agent":
+            self._add_child(event.get("tool_use_id") or event.get("task_id"))
+        if kind == "assistant" and not event.get("error"):
+            self._observed = True
+            message = event.get("message")
+            blocks = message.get("content") if isinstance(message, dict) else None
+            if isinstance(blocks, list):
+                for block in blocks:
+                    if (isinstance(block, dict) and block.get("type") == "tool_use"
+                            and block.get("name") in ("Agent", "Task") and isinstance(block.get("id"), str)):
+                        self._claude_agent_calls.add(block["id"])
+        if kind in ("assistant", "user"):
+            parent = event.get("parent_tool_use_id")
+            if isinstance(parent, str) and parent in self._claude_agent_calls:
+                self._add_child(parent)
+
+
+def build_usage_entry(
+    source, provider, model=None, slot=None, usage=None, occurred_at=None, elapsed_ms=None,
+    *, outcome=None, delegation_count=None,
+):
     """Build one structured per-run ticket usage entry."""
     normalized = normalize_usage(usage)
-    if not normalized:
+    if not normalized and outcome is None:
         return None
 
     entry = {
@@ -354,6 +432,9 @@ def build_usage_entry(source, provider, model=None, slot=None, usage=None, occur
     elapsed_int = _coerce_non_negative_int(elapsed_ms)
     if elapsed_int is not None:
         entry["elapsed_ms"] = elapsed_int
+    if outcome is not None:
+        entry["outcome"] = outcome
+        entry["delegation_count"] = _coerce_non_negative_int(delegation_count)
 
     entry.update(normalized)
     return entry
