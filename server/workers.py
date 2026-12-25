@@ -196,6 +196,13 @@ def _request_process_shutdown_and_cleanup(bp_dir, entry):
     if not entry:
         return
 
+    record_cancellation = entry.get("record_cancellation")
+    if record_cancellation:
+        try:
+            record_cancellation()
+        except Exception:
+            logging.exception("Could not record cancelled worker pass")
+
     proc = entry.get("proc")
     uses_worktree = bool(entry.get("uses_worktree"))
     task_id = entry.get("task_id")
@@ -2206,6 +2213,7 @@ class SubprocessRunner:
         line_observer=None,
         worktree_info=None,
         run_id=None,
+        record_cancellation=None,
     ):
         self.bp_dir = bp_dir
         self.slot_index = slot_index
@@ -2222,6 +2230,7 @@ class SubprocessRunner:
         self.worktree_info = worktree_info or {}
         self.timed_out = False
         self.run_id = run_id
+        self.record_cancellation = record_cancellation
         self.proc = None
 
     def run(self):
@@ -2263,6 +2272,7 @@ class SubprocessRunner:
             "uses_worktree": bool(self.worktree_info),
             "worktree_path": self.worktree_info.get("path"),
             "branch_name": self.worktree_info.get("branch_name"),
+            "record_cancellation": self.record_cancellation,
         }
         with _process_lock:
             cancelled = self.run_id in _cancelled_runs
@@ -3142,26 +3152,28 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
 
     def _record_pass(outcome, usage=None):
         nonlocal pass_recorded
-        if pass_recorded:
-            return
-        pass_recorded = True
-        if deferred_timer[0] is not None:
-            deferred_timer[0].cancel()
-        cancelled = _run_is_cancelled(runner.run_id if runner else run_id)
-        entry = build_usage_entry(
-            source="worker",
-            provider=adapter.name,
-            model=model,
-            slot=slot_index,
-            usage=usage or step_usage or live_usage,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-            outcome="cancelled" if cancelled else outcome,
-            delegation_count=delegation.count,
-        )
         with _write_lock:
+            if pass_recorded or (
+                outcome != "cancelled" and _run_is_cancelled(runner.run_id if runner else run_id)
+            ):
+                return False
+            pass_recorded = True
+            if deferred_timer[0] is not None:
+                deferred_timer[0].cancel()
+            entry = build_usage_entry(
+                source="worker",
+                provider=adapter.name,
+                model=model,
+                slot=slot_index,
+                usage=usage or step_usage or live_usage,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                outcome=outcome,
+                delegation_count=delegation.count,
+            )
             task = task_mod.read_task(bp_dir, task_id)
             if task:
                 task_mod.update_task(bp_dir, task_id, build_usage_update(task, entry))
+            return True
 
     try:
         force_fail_message = [None]
@@ -3263,6 +3275,7 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
                 line_observer=_observe_agent_line,
                 worktree_info=worktree_info,
                 run_id=run_id,
+                record_cancellation=lambda: _record_pass("cancelled"),
             )
             completed = runner.run()
         except FileNotFoundError:
@@ -3301,7 +3314,9 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
         exit_code = completed.returncode
         result = adapter.parse_output(stdout, stderr, exit_code)
         result = _apply_forced_provider_failure(result, force_fail_message[0])
-        _record_pass("success" if result["success"] else "failure", result.get("usage"))
+        if not _record_pass("success" if result["success"] else "failure", result.get("usage")):
+            _consume_cancelled_run(runner.run_id)
+            return
 
         # Log the invocation
         _write_log(bp_dir, slot_index, task_id, prompt, result)
@@ -3342,8 +3357,6 @@ def _run_agent(bp_dir, slot_index, task_id, argv, prompt, adapter, timeout, work
             )
 
     except RunCancelled:
-        if runner and runner.proc:
-            _record_pass("cancelled")
         # Stopped before launch: the Stop handler had no process or worktree
         # details to clean up, so this run does it.
         _consume_cancelled_run(runner.run_id if runner else run_id)

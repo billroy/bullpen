@@ -59,26 +59,6 @@ def _wait_for_worker_threads(timeout=3.0):
     return False
 
 
-def _wait_for_stopped_pass(bp_dir, slot, task_id):
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        with workers_mod._process_lock:
-            if (_processes.get((None, slot)) or {}).get("proc"):
-                break
-        time.sleep(0.02)
-    else:
-        pytest.fail("Worker subprocess did not start")
-
-    assert stop_worker(bp_dir, slot)
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        usage = read_task(bp_dir, task_id).get("usage", [])
-        if usage and usage[-1].get("outcome") == "cancelled":
-            return
-        time.sleep(0.02)
-    pytest.fail("Stopped worker pass did not record telemetry")
-
-
 def test_agent_log_records_completion_reason(bp_dir):
     workers_mod._write_log(
         bp_dir,
@@ -443,7 +423,7 @@ class TestAssignTask:
         assert layout["slots"][worker_slot]["task_queue"][0] == urgent["id"]
         assert read_task(bp_dir, urgent["id"])["status"] == "in_progress"
         assert read_task(bp_dir, normal["id"])["status"] == "assigned"
-        _wait_for_stopped_pass(bp_dir, worker_slot, urgent["id"])
+        stop_worker(bp_dir, worker_slot)
 
 
 class TestWorkerReconcile:
@@ -1205,7 +1185,7 @@ class TestStartWorker:
         assert len(calls) == 1
         updated = read_task(bp_dir, task["id"])
         assert updated["status"] == "in_progress"
-        _wait_for_stopped_pass(bp_dir, worker_slot, task["id"])
+        stop_worker(bp_dir, worker_slot)
 
     def test_agent_output_appended(self, bp_dir, worker_slot):
         task = create_task(bp_dir, "Test task", description="Do something")
@@ -1533,13 +1513,16 @@ print(json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"
 
         start_worker(bp_dir, worker_slot)
         time.sleep(0.25)
-        _wait_for_stopped_pass(bp_dir, worker_slot, task["id"])
+        stop_worker(bp_dir, worker_slot)
         assert _wait_for_worker_threads()
 
         updated = read_task(bp_dir, task["id"])
         assert updated["status"] == "assigned"
         assert int(updated.get("task_time_ms") or 0) >= 150
         assert not updated.get("active_task_started_at")
+        entry, = updated["usage"]
+        assert entry["outcome"] == "cancelled"
+        assert entry["delegation_count"] is None
         layout = _load_layout(bp_dir)
         assert "started_at" not in layout["slots"][worker_slot]
 
