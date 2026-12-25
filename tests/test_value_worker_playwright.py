@@ -113,7 +113,9 @@ def test_blank_cell_formula_creation_preserves_unit_in_chromium():
                 editor.press("Enter")
 
                 card = page.locator(".worker-card", has_text="Election")
-                expect(card.locator(".worker-card-value-main")).to_have_text("29 d")
+                page.get_by_role("button", name="Small Rows", exact=True).click()
+                expect(card).to_have_class(re.compile(r"\bworker-card--small\b"))
+                expect(card.locator(".worker-card-compact-value")).to_have_text("29 d")
                 browser.close()
 
             with open(os.path.join(workspace, ".bullpen", "layout.json"), encoding="utf-8") as handle:
@@ -145,7 +147,10 @@ def test_compact_value_spreadsheet_style_selection_theme_and_persistence_in_chro
                 page.get_by_role("button", name="Workers").click()
                 viewport = page.locator(".worker-grid-viewport")
 
-                for formula_index, formula in enumerate(("=NOW()", "=2")):
+                # Keep the text and its glyph widths fixed. Volatile NOW() behavior
+                # is covered separately by the two-window activation test.
+                timestamp = "2026-12-25T13:09:37Z"
+                for formula_index, formula in enumerate((f'="{timestamp}"', "=2")):
                     viewport.focus()
                     page.keyboard.type("=")
                     editor = page.get_by_role("textbox", name="Create value worker")
@@ -191,7 +196,7 @@ def test_compact_value_spreadsheet_style_selection_theme_and_persistence_in_chro
                 expect(first).not_to_have_class(re.compile(r"\bworker-card--spreadsheet\b"))
                 expect(first.locator(".worker-type-icon-host")).to_have_count(1)
                 page.locator(".theme-select").hover()
-                now_value_layout = first.locator(".worker-card-compact-value").evaluate(
+                timestamp_layout = first.locator(".worker-card-compact-value").evaluate(
                     """element => ({
                       text: element.textContent.trim(),
                       title: element.getAttribute('title'),
@@ -200,10 +205,10 @@ def test_compact_value_spreadsheet_style_selection_theme_and_persistence_in_chro
                       maxWidth: getComputedStyle(element).maxWidth,
                     })"""
                 )
-                assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", now_value_layout["text"])
-                assert now_value_layout["title"] == now_value_layout["text"]
-                assert now_value_layout["scrollWidth"] <= now_value_layout["clientWidth"], now_value_layout
-                assert now_value_layout["maxWidth"] == "none"
+                assert timestamp_layout["text"] == timestamp
+                assert timestamp_layout["title"] == timestamp
+                assert timestamp_layout["scrollWidth"] <= timestamp_layout["clientWidth"], timestamp_layout
+                assert timestamp_layout["maxWidth"] == "none"
                 second.click(position={"x": 8, "y": 16}, modifiers=["Shift"])
                 page.keyboard.press("Escape")
                 expect(first).not_to_have_class(re.compile(r"\bworker-card--spreadsheet\b"))

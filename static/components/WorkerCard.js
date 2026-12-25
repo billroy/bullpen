@@ -72,7 +72,11 @@ const WorkerCard = {
       <span v-if="!usesSpreadsheetStyle && passDir === 'right' && !passConnectsToNeighbor" class="pass-indicator pass-right" title="This worker passes tickets right" aria-label="This worker passes tickets right">&#x25B6;</span>
       <span v-if="!usesSpreadsheetStyle && passDir === 'random'" class="pass-indicator pass-random" title="This worker passes tickets in a random direction" aria-label="This worker passes tickets in a random direction">?</span>
       <div class="worker-card-header"
-           :class="{ 'worker-card-header--value-editing': showCompactValue && valueEditing, 'worker-card-header--spreadsheet': usesSpreadsheetStyle }"
+           :class="{
+             'worker-card-header--value-editing': showCompactValue && valueEditing,
+             'worker-card-header--spreadsheet': usesSpreadsheetStyle,
+             'worker-card-header--wide-value': showCompactValue && !spreadsheetHasLabel,
+           }"
            :style="usesSpreadsheetStyle ? null : { background: agentColor }"
            @click="onHeaderClick"
            @dblclick="onHeaderDblClick">

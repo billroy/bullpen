@@ -3226,6 +3226,10 @@ body.worker-singleton-dragging * {
   align-items: center;
 }
 
+.worker-card--small .worker-card-header--wide-value {
+  column-gap: 6px;
+}
+
 .worker-card-header:active,
 .worker-card.is-dragging .worker-card-header {
   cursor: grabbing;
