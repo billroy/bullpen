@@ -59,7 +59,9 @@ def test_pass_without_tokens_distinguishes_zero_from_unavailable():
         task = build_usage_update(task, entry)
         assert task["tokens"] == 0
         assert task["tokens_by_provider_model"] == []
-    assert [entry["delegation_count"] for entry in task["usage"]] == [0, None]
+    observed, unavailable = task["usage"]
+    assert observed["delegation_count"] == 0
+    assert "delegation_count" not in unavailable
 
 
 def test_normalize_claude_shaped_usage_with_cache_fields():

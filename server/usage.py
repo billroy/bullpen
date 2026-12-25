@@ -434,7 +434,11 @@ def build_usage_entry(
         entry["elapsed_ms"] = elapsed_int
     if outcome is not None:
         entry["outcome"] = outcome
-        entry["delegation_count"] = _coerce_non_negative_int(delegation_count)
+        count = _coerce_non_negative_int(delegation_count)
+        # Ticket frontmatter serializes None as an empty string. Omit an
+        # unavailable count so every stored count is an integer.
+        if count is not None:
+            entry["delegation_count"] = count
 
     entry.update(normalized)
     return entry

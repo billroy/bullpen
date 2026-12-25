@@ -1522,7 +1522,7 @@ print(json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"
         assert not updated.get("active_task_started_at")
         entry, = updated["usage"]
         assert entry["outcome"] == "cancelled"
-        assert entry["delegation_count"] is None
+        assert "delegation_count" not in entry
         layout = _load_layout(bp_dir)
         assert "started_at" not in layout["slots"][worker_slot]
 
