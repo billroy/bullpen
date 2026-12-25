@@ -22,6 +22,16 @@ def test_task_detail_time_and_tokens_open_usage_report():
     assert "elapsed_ms" in text
 
 
+def test_task_detail_usage_report_shows_delegation_stats():
+    text = _read("static/components/TaskDetailPanel.js")
+
+    assert "Delegation by Run" in text
+    assert "delegationRows" in text
+    assert "totalDelegations" in text
+    assert "hasDelegationStats" in text
+    assert "delegation_count" in text
+
+
 def test_task_detail_usage_report_has_styles():
     text = _read("static/style.css")
 

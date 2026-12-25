@@ -121,6 +121,30 @@ const TaskDetailPanel = {
       });
       return Array.from(buckets.values()).sort((a, b) => b.elapsedMs - a.elapsedMs);
     },
+    delegationRows() {
+      const rows = [];
+      this.usageEntries.forEach((entry, index) => {
+        const hasCount = Object.prototype.hasOwnProperty.call(entry, 'delegation_count');
+        const hasOutcome = entry.outcome !== undefined && entry.outcome !== null && entry.outcome !== '';
+        if (!hasCount && !hasOutcome) return;
+        const count = Number(entry.delegation_count);
+        rows.push({
+          key: `${entry.timestamp || 'run'}:${index}`,
+          run: index + 1,
+          provider: entry.provider || 'unknown',
+          model: entry.model || '',
+          outcome: hasOutcome ? entry.outcome : '-',
+          delegations: Number.isFinite(count) && count >= 0 ? count : null,
+        });
+      });
+      return rows;
+    },
+    totalDelegations() {
+      return this.delegationRows.reduce((sum, row) => sum + (row.delegations || 0), 0);
+    },
+    hasDelegationStats() {
+      return this.delegationRows.some(row => row.delegations !== null);
+    },
     hasUsageReport() {
       return this.displayedTaskTimeMs > 0 || this.tokenValue(this.task?.tokens) > 0 || this.usageEntries.length > 0;
     },
@@ -273,6 +297,10 @@ const TaskDetailPanel = {
                   <span>Runs</span>
                   <strong>{{ usageEntries.length }}</strong>
                 </div>
+                <div v-if="hasDelegationStats">
+                  <span>Delegations</span>
+                  <strong>{{ formatNumber(totalDelegations) }}</strong>
+                </div>
               </section>
 
               <section class="usage-report-section">
@@ -341,6 +369,33 @@ const TaskDetailPanel = {
                     <span>{{ row.provider }}<template v-if="row.model"> / {{ row.model }}</template></span>
                     <strong>{{ formatTaskTime(row.elapsedMs) }}</strong>
                   </div>
+                </div>
+              </section>
+
+              <section class="usage-report-section">
+                <h3>Delegation by Run</h3>
+                <div v-if="delegationRows.length === 0" class="usage-report-empty">No delegation details recorded</div>
+                <div v-else class="usage-report-table-wrap">
+                  <table class="usage-report-table">
+                    <thead>
+                      <tr>
+                        <th>Run</th>
+                        <th>Provider</th>
+                        <th>Model</th>
+                        <th>Outcome</th>
+                        <th>Delegations</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="row in delegationRows" :key="row.key">
+                        <td>{{ row.run }}</td>
+                        <td>{{ row.provider }}</td>
+                        <td>{{ row.model || '-' }}</td>
+                        <td>{{ row.outcome }}</td>
+                        <td><strong>{{ row.delegations === null ? '—' : formatNumber(row.delegations) }}</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
               </section>
             </div>
