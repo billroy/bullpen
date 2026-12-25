@@ -983,7 +983,8 @@ def test_main_processes_framed_initialize_tools_and_list_tasks(tmp_workspace, mo
 
     assert [r["id"] for r in responses] == [1, 2, 3]
     assert responses[0]["result"]["protocolVersion"] == "2024-11-05"
-    tool_names = {t["name"] for t in responses[1]["result"]["tools"]}
+    tools = {t["name"]: t for t in responses[1]["result"]["tools"]}
+    tool_names = tools.keys()
     assert "list_tasks" in tool_names
     assert "list_tickets_by_title" in tool_names
     assert "get_value" in tool_names
@@ -994,6 +995,10 @@ def test_main_processes_framed_initialize_tools_and_list_tasks(tmp_workspace, mo
     assert "recalculate_value" in tool_names
     assert "recalculate_all_values" in tool_names
     assert "speak_text" in tool_names
+    assert "removes any existing formula" in tools["set_value"]["description"]
+    assert "Use set_formula" in tools["set_value"]["description"]
+    assert "preserving the cell's label" in tools["set_formula"]["description"]
+    assert "list_formula_functions" in tools["set_formula"]["description"]
     summary = json.loads(responses[2]["result"]["content"][0]["text"])
     ids = {item["id"] for item in summary}
     assert created["id"] in ids

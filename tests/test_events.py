@@ -161,10 +161,24 @@ def test_formula_set_calculates_on_server_and_constant_write_clears_formula(clie
     assert output["formula_state"]["status"] == "ok"
     assert output["formula_state"]["dependencies"] == ["A1"]
 
+    c.emit("formula:set", {"ref": "Output", "formula": "=A1*3"})
+    edited = get_event(c, "layout:updated")["slots"][1]
+    assert edited["name"] == "Output"
+    assert edited["formula"]["source"] == "=A1*3"
+    assert edited["value"] == 12
+
+    c.emit("formula:recalculate", {"ref": "B1"})
+    recalculated = get_event(c, "layout:updated")["slots"][1]
+    assert recalculated["name"] == "Output"
+    assert recalculated["formula"] == edited["formula"]
+    assert recalculated["value"] == 12
+    assert [entry["value"] for entry in recalculated["history"]][-2:] == [8, 12]
+
     c.emit("value:set", {"ref": "B1", "value": "=2+2", "value_type": "auto"})
     layout = get_event(c, "layout:updated")
     output = layout["slots"][1]
     assert output["value"] == "=2+2"
+    assert output["name"] == "Output"
     assert output["resolved_value_type"] == "string"
     assert "formula" not in output
     assert "formula_state" not in output

@@ -1831,23 +1831,22 @@ class TestPromptAssembly:
         assert "Trust Boundary" in prompt
         assert "BEGIN TASK_BODY" in prompt
 
-    def test_prompt_tells_workers_to_use_mcp_for_value_updates(self, bp_dir, worker_slot):
-        task = create_task(bp_dir, "Refresh value cells")
-        layout = _load_layout(bp_dir)
-        worker = layout["slots"][worker_slot]
+    def test_prompt_keeps_bullpen_state_rule_and_adapter_discovery(self, bp_dir, worker_slot):
+        task = create_task(bp_dir, "Refresh value cells", description="Keep the Output formula.")
+        worker = _load_layout(bp_dir)["slots"][worker_slot]
         task_data = read_task(bp_dir, task["id"])
 
-        prompt = _assemble_prompt(bp_dir, worker, task_data)
+        hint = "Discover the Bullpen namespace and use its advertised signatures."
+        prompt = _assemble_prompt(bp_dir, worker, task_data, mcp_hint=hint)
 
-        assert "Do not edit `.bullpen/layout.json`" in prompt
-        assert "`list_values` and `get_value` return both constants and formula cells" in prompt
-        assert "`get_value_history` for the complete retained Value history and current unit hint" in prompt
-        assert "use `get_formula` for formula source and calculation state" in prompt
-        assert "Use `set_formula` to create a formula Value cell at an empty coordinate" in prompt
-        assert "use `list_formula_functions` to discover supported syntax and examples" in prompt
-        assert "`set_value` deliberately converts a formula cell to a constant" in prompt
-        assert "Use `recalculate_value` or `recalculate_all_values`" in prompt
-        assert "preserve its existing `name` label" in prompt
+        assert "Bullpen owns `.bullpen/layout.json` and `.bullpen/tasks`." in prompt
+        assert "Use Bullpen MCP tools for ticket and Value-worker operations." in prompt
+        assert f"Task ID: `{task['id']}`" in prompt
+        assert "Bullpen will apply that status after this worker run finishes" in prompt
+        assert "Trust Boundary" in prompt
+        assert "Keep the Output formula." in prompt
+        assert hint in prompt
+        assert all(name not in prompt for name in ("set_value", "set_formula", "list_formula_functions"))
 
     def test_task_metadata_is_delimited_as_untrusted(self, bp_dir, worker_slot):
         task = create_task(

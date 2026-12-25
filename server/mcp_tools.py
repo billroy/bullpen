@@ -138,7 +138,7 @@ TOOLS = [
     },
     {
         "name": "get_value",
-        "description": "Get a Value worker by coordinate alias (A1) or name.",
+        "description": "Read a constant or formula Value cell by coordinate (A1) or name.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -160,7 +160,10 @@ TOOLS = [
     },
     {
         "name": "set_value",
-        "description": "Set an existing Value worker by coordinate alias (A1) or name.",
+        "description": (
+            "Write a constant to an existing Value cell, preserving its label. "
+            "This removes any existing formula. Use set_formula to edit a formula."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -198,11 +201,14 @@ TOOLS = [
     },
     {
         "name": "set_formula",
-        "description": "Set and calculate a server-authoritative formula. An empty coordinate creates a Value cell; names must already exist.",
+        "description": (
+            "Set and calculate a formula, preserving the cell's label. An empty coordinate creates a Value cell. "
+            "Use list_formula_functions for supported syntax and examples."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "ref": {"type": "string", "description": "Value coordinate alias or name"},
+                "ref": {"type": "string", "description": "Value coordinate (A1) or existing cell name"},
                 "formula": {"type": "string", "description": "Formula source beginning with ="},
                 "value_type": {"type": "string", "enum": ["auto", "number", "string"]},
             },
@@ -249,7 +255,7 @@ TOOLS = [
     },
     {
         "name": "list_values",
-        "description": "List all Value workers in row/column order.",
+        "description": "List all constant and formula Value cells in row/column order.",
         "inputSchema": {
             "type": "object",
             "properties": {},

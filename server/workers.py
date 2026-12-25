@@ -2050,17 +2050,8 @@ def _assemble_prompt(bp_dir, worker, task, *, mcp_hint=""):
             f"after this worker run finishes."
         )
     parts.append(
-        "Bullpen workspace state files are server-owned. Do not edit `.bullpen/layout.json` "
-        "or `.bullpen/tasks` directly. For Value worker reads or writes, use the Bullpen MCP "
-        "tools. `list_values` and `get_value` return both constants and formula cells; use "
-        "`get_value_history` for the complete retained Value history and current unit hint, and use "
-        "`get_formula` for formula source and calculation state. Use `set_formula` to create a "
-        "formula Value cell at an empty coordinate or replace a formula on an existing Value cell, "
-        "and use `list_formula_functions` to "
-        "discover supported syntax and examples. `set_value` deliberately converts a formula "
-        "cell to a constant, so do not use it to update formula source. Use `recalculate_value` "
-        "or `recalculate_all_values` when explicit recalculation is required. Updating a Value "
-        "worker must preserve its existing `name` label unless the task explicitly asks to rename it."
+        "Bullpen owns `.bullpen/layout.json` and `.bullpen/tasks`. "
+        "Use Bullpen MCP tools for ticket and Value-worker operations."
     )
     prompt_body = _ticket_body_for_prompt(task.get("body", ""))
     if prompt_body:
