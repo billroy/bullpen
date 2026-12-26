@@ -4115,6 +4115,7 @@ body.worker-singleton-dragging * {
 
 .worker-type-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 0 16px;
   border-bottom: 1px solid var(--border-color, #e5e7eb);
@@ -4131,6 +4132,8 @@ body.worker-singleton-dragging * {
   color: var(--text-secondary);
   cursor: pointer;
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .worker-type-tab:hover:not(.worker-type-tab--disabled) {
