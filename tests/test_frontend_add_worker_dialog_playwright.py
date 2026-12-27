@@ -87,9 +87,10 @@ def test_add_worker_dialog_with_playwright():
                 page = browser.new_page()
                 page.goto(base_url)
 
-                page.get_by_role("button", name="Tickets", exact=True).click()
+                page.get_by_role("button", name="Workers", exact=True).click()
                 roster = page.locator(".worker-roster")
-                add_from_roster = roster.get_by_role("button", name="Add a Worker", exact=True)
+                toolbar = page.locator("#worker-tab-toolbar-slot")
+                add_from_toolbar = toolbar.get_by_role("button", name="Add a Worker", exact=True)
                 viewport = page.locator(".worker-grid-viewport")
 
                 def open_add_worker():
@@ -97,10 +98,9 @@ def test_add_worker_dialog_with_playwright():
                     viewport.press("Enter")
                     page.get_by_role("button", name="Add Worker", exact=True).click()
 
-                expect(viewport).to_have_count(0)
                 expect(roster.get_by_text("No workers configured")).to_be_visible()
-                add_from_roster.click()
-                expect(viewport).to_be_visible()
+                expect(roster.get_by_role("button", name="Add a Worker", exact=True)).to_have_count(0)
+                add_from_toolbar.click()
                 dialog = page.get_by_role("dialog", name="Add Worker")
                 worker_type = dialog.get_by_label("Worker type")
                 start_from = dialog.get_by_label("Start from")
@@ -134,7 +134,7 @@ def test_add_worker_dialog_with_playwright():
 
                 viewport.dispatch_event("wheel", {"deltaX": 3000, "deltaY": 3000})
                 expect(viewport).not_to_have_attribute("aria-label", "Worker grid at column 0, row 0")
-                add_from_roster.click()
+                add_from_toolbar.click()
                 expect(viewport).to_have_attribute("aria-label", "Worker grid at column 0, row 0")
                 worker_type.select_option("shell")
                 expect(start_from).to_have_value("")
@@ -148,7 +148,16 @@ def test_add_worker_dialog_with_playwright():
                     "sys.exit(0 if \"bug\" in t.get(\"tags\", []) else 78)'"
                 )
                 expect(viewport.get_by_label("Worker Tag router at column 0, row 0", exact=True)).to_be_visible()
-                expect(add_from_roster).to_have_count(0)
+                expect(roster.get_by_text("Tag router", exact=True)).to_be_visible()
+                config.get_by_role("button", name="Cancel", exact=True).click()
+
+                add_from_toolbar.click()
+                expect(worker_type).to_have_value("ai")
+                worker_type.select_option("marker")
+                add_button.click()
+                expect(config.get_by_role("textbox", name="Name", exact=True)).to_have_value("Marker")
+                expect(viewport.get_by_label("Worker Marker at column 1, row 0", exact=True)).to_be_visible()
+                expect(viewport.get_by_label("Worker Tag router at column 0, row 0", exact=True)).to_be_visible()
 
                 browser.close()
         finally:

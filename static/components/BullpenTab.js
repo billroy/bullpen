@@ -103,6 +103,7 @@ const BullpenTab = {
   template: `
     <div class="bullpen-grid-container">
       <Teleport to="#worker-tab-toolbar-slot">
+        <button type="button" class="btn btn-sm btn-primary" @click="openAddWorkerNearA1">Add a Worker</button>
         <button class="btn btn-sm" @click="jumpHome">Home</button>
         <button class="btn btn-sm" @click="resetRowsSmall" title="Reset all row heights to small">Small Rows</button>
         <button class="btn btn-sm" @click="fitOccupied">Fit</button>
