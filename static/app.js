@@ -1488,6 +1488,11 @@ const app = createApp({
     }
 
     // Worker actions
+    async function openAddWorkerFromLeftPane() {
+      setActiveTab('workers');
+      await Vue.nextTick();
+      bullpenTabRef.value?.openAddWorkerNearA1();
+    }
     function addWorker({ slot, coord, type, fields, onAdded }) {
       const payload = _wsData({ slot, coord, type, fields });
       if (onAdded) {
@@ -2942,7 +2947,7 @@ const app = createApp({
       stopWorkerSlot, stopWorkerSlots, restartServiceSlot, requestServicePreview, requestOpenCodeModels, requestCodexModels, requestClaudeModels, requestCommits, requestCommitDiff, requestGitStatus, requestGitBranchDiff, requestGitAction, requestFileTree, requestFileRead, requestFileBinary, requestFileOpenExternal, requestFileExists, requestFileMkdir, requestFileWrite, requestFileUpload, requestFileMove, pauseAutomation, resumeAutomation, stopTheLine, pauseAllAutomation, resumeAllAutomation, stopAllLines, openServiceSite, updateConfig, saveColumns, saveTeam, loadTeam, addToast, dismissToast,
       duplicateWorker, duplicateWorkers, multipleWorkspaces, taskById,
       transferSlot, transferSlots, transferMode, openTransfer, transferWorker,
-      copyWorkerFromLeftPane,
+      openAddWorkerFromLeftPane, copyWorkerFromLeftPane,
       closeCreateModal, closeColumnManager, closeWorkerConfig, closeTransferModal, closeBentoImportReview, applyBentoImportReview, closeWorkspaceImportCreate, applyWorkspaceImportCreate,
       outputBuffers, outputLinesForSlot, requestOutputCatchup, focusTabs, openFocusTab, closeFocusTab, focusTask, allTabs,
       ticketsViewMode, ticketListScope, setTicketListScope, visibleTicketTasks, chatTabs, addLiveAgentTab, closeLiveAgentTab,
@@ -3042,6 +3047,7 @@ const app = createApp({
           @clone-project="cloneProject"
           @remove-project="removeProject"
           @move-task-project="moveTaskProject"
+          @add-worker="openAddWorkerFromLeftPane"
           @configure-worker="configureSlot = $event"
           @open-focus="openFocusTab"
           @transfer-worker="openTransfer"

@@ -2000,6 +2000,19 @@ const BullpenTab = {
       this.loadShellExamples();
       this.$nextTick(() => this.$refs.libraryType?.focus());
     },
+    openAddWorkerNearA1() {
+      const limit = GridGeometry.DEFAULT_COORD_LIMIT;
+      // Search by grid distance from A1, preferring the topmost cell on ties.
+      for (let distance = 0; distance <= 2 * limit; distance += 1) {
+        for (let row = Math.max(0, distance - limit); row <= Math.min(distance, limit); row += 1) {
+          const coord = { col: distance - row, row };
+          if (this.itemAtCoord(coord)) continue;
+          this.ensureCoordVisible(coord);
+          this.openAddWorkerForEmptyCell(coord);
+          return;
+        }
+      }
+    },
     openAddWorkerForEmptyCell(coord) {
       if (!this.isWritableCoord(coord) || this.itemAtCoord(coord)) return;
       this.selectCell(coord);

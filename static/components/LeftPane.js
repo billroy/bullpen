@@ -1,6 +1,6 @@
 const LeftPane = {
   props: ['tasks', 'layout', 'visible', 'config', 'projects', 'projectsLoaded', 'projectsRoot', 'activeWorkspaceId', 'workspaces', 'multipleWorkspaces'],
-  emits: ['new-task', 'select-task', 'switch-workspace', 'add-project', 'new-project', 'clone-project', 'remove-project', 'configure-worker', 'open-focus', 'transfer-worker', 'copy-worker', 'move-task-project'],
+  emits: ['new-task', 'select-task', 'switch-workspace', 'add-project', 'new-project', 'clone-project', 'remove-project', 'add-worker', 'configure-worker', 'open-focus', 'transfer-worker', 'copy-worker', 'move-task-project'],
   template: `
     <div class="left-pane" :class="{ collapsed: !visible, resizing: !!resizing }" :style="leftPaneStyle">
       <div
@@ -81,7 +81,10 @@ const LeftPane = {
           <h3>Workers</h3>
         </div>
         <div class="worker-roster">
-          <div v-if="!workerList.length" class="empty-state">No workers configured</div>
+          <div v-if="!workerList.length" class="empty-state worker-roster-empty">
+            <span>No workers configured</span>
+            <button type="button" class="btn btn-sm" @click="$emit('add-worker')">Add a Worker</button>
+          </div>
           <div v-for="w in workerList" :key="w.slot"
                class="roster-item"
                :class="{ 'drag-over': rosterDragSlot === w.slot }"
