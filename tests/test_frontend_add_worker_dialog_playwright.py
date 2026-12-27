@@ -87,7 +87,11 @@ def test_add_worker_dialog_with_playwright():
                 page = browser.new_page()
                 page.goto(base_url)
 
-                page.get_by_role("button", name="Workers", exact=True).click()
+                page.get_by_role("button", name="Tickets", exact=True).click()
+                roster_header = page.locator(".left-pane .section-header").filter(
+                    has=page.get_by_role("heading", name="Workers", exact=True)
+                )
+                add_from_sidebar = roster_header.get_by_role("button", name="Add a Worker", exact=True)
                 roster = page.locator(".worker-roster")
                 toolbar = page.locator("#worker-tab-toolbar-slot")
                 add_from_toolbar = toolbar.get_by_role("button", name="Add a Worker", exact=True)
@@ -99,9 +103,12 @@ def test_add_worker_dialog_with_playwright():
                     page.get_by_role("button", name="Add Worker", exact=True).click()
 
                 expect(roster.get_by_text("No workers configured")).to_be_visible()
-                expect(roster.get_by_role("button", name="Add a Worker", exact=True)).to_have_count(0)
-                add_from_toolbar.click()
+                expect(viewport).to_have_count(0)
+                add_from_sidebar.click()
+                expect(viewport).to_be_visible()
                 dialog = page.get_by_role("dialog", name="Add Worker")
+                expect(dialog.get_by_text("Destination A1", exact=True)).to_be_visible()
+                expect(dialog).to_have_accessible_description("Destination A1")
                 worker_type = dialog.get_by_label("Worker type")
                 start_from = dialog.get_by_label("Start from")
                 add_button = dialog.get_by_role("button", name="Add", exact=True)
@@ -126,7 +133,9 @@ def test_add_worker_dialog_with_playwright():
                 expect(viewport).to_be_focused()
                 expect(page.locator(".worker-card")).to_have_count(0)
 
+                viewport.press("ArrowRight")
                 open_add_worker()
+                expect(dialog.get_by_text("Destination B1", exact=True)).to_be_visible()
                 expect(worker_type).to_have_value("ai")
                 worker_type.press("Escape")
                 expect(dialog).to_be_hidden()
@@ -136,6 +145,7 @@ def test_add_worker_dialog_with_playwright():
                 expect(viewport).not_to_have_attribute("aria-label", "Worker grid at column 0, row 0")
                 add_from_toolbar.click()
                 expect(viewport).to_have_attribute("aria-label", "Worker grid at column 0, row 0")
+                expect(dialog.get_by_text("Destination A1", exact=True)).to_be_visible()
                 worker_type.select_option("shell")
                 expect(start_from).to_have_value("")
                 start_from.select_option("tag-router")
@@ -151,7 +161,12 @@ def test_add_worker_dialog_with_playwright():
                 expect(roster.get_by_text("Tag router", exact=True)).to_be_visible()
                 config.get_by_role("button", name="Cancel", exact=True).click()
 
+                add_from_sidebar.click()
+                expect(dialog.get_by_text("Destination B1", exact=True)).to_be_visible()
+                dialog.get_by_role("button", name="Cancel", exact=True).click()
+
                 add_from_toolbar.click()
+                expect(dialog.get_by_text("Destination B1", exact=True)).to_be_visible()
                 expect(worker_type).to_have_value("ai")
                 worker_type.select_option("marker")
                 add_button.click()

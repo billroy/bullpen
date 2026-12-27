@@ -4091,6 +4091,17 @@ body.worker-singleton-dragging * {
   width: 400px;
 }
 
+.worker-library-destination {
+  margin: 0 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.worker-library-destination strong {
+  color: var(--text-primary);
+}
+
 .worker-library-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

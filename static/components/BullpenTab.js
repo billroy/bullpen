@@ -399,9 +399,13 @@ const BullpenTab = {
         @keydown.escape.stop="closeLibrary"
       >
         <form class="modal worker-library-modal" role="dialog" aria-modal="true"
-              aria-labelledby="add-worker-title" @submit.prevent="addSelectedWorker">
+              aria-labelledby="add-worker-title" aria-describedby="add-worker-destination"
+              @submit.prevent="addSelectedWorker">
           <div class="modal-header">
             <h2 id="add-worker-title">Add Worker</h2>
+            <p id="add-worker-destination" class="worker-library-destination">
+              Destination <strong>{{ addWorkerCellRef }}</strong>
+            </p>
           </div>
           <div class="modal-body">
             <div class="worker-library-field">
@@ -659,6 +663,9 @@ const BullpenTab = {
       const x = (rect?.left || 0) + this.headerWidth + p.x + this.columnWidth / 2;
       const y = (rect?.top || 0) + this.headerHeight + p.y + this.rowHeightForRow(this.ghostCell.row) / 2;
       return { position: 'fixed', top: y + 'px', left: x + 'px' };
+    },
+    addWorkerCellRef() {
+      return GridGeometry.coordToCellRef(this.selectedAddCoord);
     },
     workerTypeDescription() {
       return this.workerTypes.find(type => type.id === this.libraryMode)?.description;
