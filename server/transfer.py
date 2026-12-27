@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from server import formulas as formula_mod
 from server import formula_runtime
+from server.layout_store import read_layout, write_layout
 from server.layout_runtime import bump_layout_revision
 from server.locks import write_lock
 from server.operation_journal import (
@@ -14,7 +15,7 @@ from server.operation_journal import (
     mark_operation_committed,
     rollback_operation,
 )
-from server.persistence import read_json, write_json
+from server.persistence import read_json
 from server.worker_types import copy_worker_slot, normalize_layout
 
 _AI_TRANSFER_FIELDS = {
@@ -116,7 +117,7 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
         # Load source layout
         src_config = read_json(os.path.join(src_ws.bp_dir, "config.json"))
         src_layout = normalize_layout(
-            read_json(os.path.join(src_ws.bp_dir, "layout.json")),
+            read_layout(src_ws.bp_dir),
             config=src_config,
         )
         src_layout_before = copy.deepcopy(src_layout)
@@ -138,7 +139,7 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
         # Load destination layout and config
         dst_config = read_json(os.path.join(dst_ws.bp_dir, "config.json"))
         dst_layout = normalize_layout(
-            read_json(os.path.join(dst_ws.bp_dir, "layout.json")),
+            read_layout(dst_ws.bp_dir),
             config=dst_config,
         )
         dst_layout_before = copy.deepcopy(dst_layout)
@@ -270,7 +271,7 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
             raise TransferError("transfer could not prepare its recovery journal", 500) from exc
         phase = "destination"
         try:
-            write_json(dst_layout_path, normalize_layout(dst_layout, config=dst_config))
+            write_layout(dst_ws.bp_dir, normalize_layout(dst_layout, config=dst_config))
             # --- Clear source on move ---
             if mode == "move":
                 phase = "source"
@@ -289,8 +290,8 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
                     )
                 else:
                     bump_layout_revision(src_layout)
-                write_json(
-                    src_layout_path,
+                write_layout(
+                    src_ws.bp_dir,
                     normalize_layout(src_layout, config=src_config),
                 )
             phase = "commit"

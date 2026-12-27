@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime
 
+from server.layout_store import read_layout, write_layout, LayoutRecoveryRequired, RECOVERY_PAUSE
 from server.locks import write_lock
 from server.persistence import read_json
 from server.worker_types import normalize_layout
@@ -45,10 +46,6 @@ class Scheduler:
 
     def _tick(self):
         """Check all workers for time-based triggers."""
-        layout_path = os.path.join(self.bp_dir, "layout.json")
-        if not os.path.exists(layout_path):
-            return
-
         now = datetime.now()
         current_time = now.strftime("%H:%M")
         current_ts = time.time()
@@ -58,9 +55,12 @@ class Scheduler:
 
         with write_lock:
             config = read_json(os.path.join(self.bp_dir, "config.json"))
-            if config.get("worker_automation_paused"):
+            if config.get("worker_automation_paused") or config.get(RECOVERY_PAUSE):
                 return
-            layout = normalize_layout(read_json(layout_path), config=config)
+            try:
+                layout = normalize_layout(read_layout(self.bp_dir), config=config)
+            except LayoutRecoveryRequired:
+                return
             dirty = False
 
             for slot_index, worker in enumerate(layout.get("slots", [])):
@@ -98,10 +98,9 @@ class Scheduler:
                         to_fire.append((slot_index, worker, activation))
 
             if dirty:
-                from server.persistence import write_json
                 normalized = normalize_layout(layout, config=config)
                 bump_layout_revision(normalized)
-                write_json(layout_path, normalized)
+                write_layout(self.bp_dir, normalized, checkpoint=False)
 
         # Fire workers outside the lock (start_worker acquires it internally via events)
         for slot_index, worker, trigger_kind in to_fire:

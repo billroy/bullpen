@@ -624,6 +624,37 @@ python3 bullpen.py ticket --workspace /path/to/project update \
 The ticket CLI uses the same Socket.IO-backed write path as the MCP tools, so
 the browser receives live board updates.
 
+## Recovering a project layout
+
+Bullpen keeps up to ten previous worker-layout versions per project in
+`.bullpen/layout-backups/`. Worker configuration and placement changes create
+snapshots. Routine status, queue, and scheduler updates leave the history in
+place. The snapshots are private local files and are excluded from workspace
+exports and Git. They can contain the same commands and environment values as
+the live layout.
+
+If a project reports **Layout recovery required**, stop the Bullpen server
+serving that project. List the available snapshots and review the version you
+want to restore.
+
+```bash
+python3 bullpen.py layout --workspace /path/to/project list
+python3 bullpen.py layout --workspace /path/to/project preview SNAPSHOT_FILENAME
+python3 bullpen.py layout --workspace /path/to/project restore SNAPSHOT_FILENAME --yes
+```
+
+Review the changed slots and affected ticket assignments in the preview. If the
+live file is unreadable or missing, the preview lists every current assigned or
+in-progress ticket with a slot assignment. Restoring preserves the exact bytes
+of the prior live file, if present, as a `pre-restore-*.json` file in the backup
+directory. Those copies are kept separately from the ten rotating versions.
+
+Restart Bullpen to rebuild queues from current tickets. The recovered project
+stays paused, including services configured to start with Bullpen. Review
+worker settings and check that each ticket is assigned to the intended worker,
+then use **Resume Automation** for that project. Keep a separate backup for
+loss of the project directory itself.
+
 ## Running Tests
 
 ```bash

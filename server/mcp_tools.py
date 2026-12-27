@@ -29,6 +29,7 @@ if _PROJECT_ROOT not in sys.path:
 
 from server import mcp_auth
 from server import tasks as task_store
+from server.layout_store import read_layout
 from server.persistence import read_json
 from server.values import (
     VALUE_HISTORY_LIMIT,
@@ -723,7 +724,7 @@ def _render_ticket_summary(ticket: dict[str, Any]) -> dict[str, Any]:
 
 def _load_layout(bp_dir: str) -> dict[str, Any]:
     try:
-        layout = read_json(os.path.join(bp_dir, "layout.json"))
+        layout = read_layout(bp_dir)
     except Exception:
         layout = {"slots": []}
     try:

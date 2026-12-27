@@ -23,6 +23,7 @@ from flask_socketio import SocketIO, join_room
 
 from server import auth
 from server import formula_runtime
+from server.layout_store import LayoutRecoveryRequired, RECOVERY_PAUSE, read_layout, write_layout
 from server.operation_journal import recover_pending_operations
 from server.layout_runtime import bump_layout_revision
 from server.archive_transport import (
@@ -30,7 +31,6 @@ from server.archive_transport import (
     MAX_IMPORT_COMPRESSION_RATIO as _MAX_IMPORT_COMPRESSION_RATIO,
 )
 from server.events import register_events
-from server.init import init_workspace
 from server.persistence import read_json, write_json, read_frontmatter
 from server.scheduler import Scheduler
 from server.teams import list_teams
@@ -312,13 +312,11 @@ def create_app(
         host,
         port,
     )
+    ready_workspaces = []
     for ws in manager.all_workspaces():
         sync_deploy_label_config(ws.bp_dir)
-
-    # Startup reconciliation for all registered workspaces
-    for ws in manager.all_workspaces():
-        reconcile(ws.bp_dir)
-        service_worker_mod.start_configured_services(ws.bp_dir, ws.id, socketio)
+        if prepare_workspace_runtime(ws):
+            ready_workspaces.append(ws)
 
     # --- Public (unauthenticated) assets allowlist ---------------------
     # These paths must load without a session so the login page can be
@@ -448,7 +446,7 @@ def create_app(
     def _notify_formula_trigger_dead_letters(bp_dir, sid):
         """Surface persisted terminal trigger failures without leaking payloads."""
         try:
-            dead_letters = read_json(os.path.join(bp_dir, "layout.json")).get(
+            dead_letters = read_layout(bp_dir).get(
                 "_formula_trigger_dead_letters"
             )
         except (OSError, ValueError, TypeError):
@@ -464,6 +462,27 @@ def create_app(
             }, to=sid)
 
     app.config["notify_formula_trigger_dead_letters"] = _notify_formula_trigger_dead_letters
+
+    def send_workspace_state(ws, sid, *, workspace_display=None, switch_to=False):
+        state = load_state(ws.bp_dir, ws.path, workspace_display=workspace_display)
+        state["workspaceId"] = ws.id
+        state["globalSettings"] = load_global_settings(manager.global_dir)
+        if switch_to:
+            state["switchTo"] = True
+        socketio.emit("state:init", state, to=sid)
+        if state["layoutRecovery"] or state["config"].get(RECOVERY_PAUSE):
+            return
+        service_worker_mod.emit_workspace_states(ws.bp_dir, ws.id, socketio=socketio, to=sid)
+        _notify_formula_trigger_dead_letters(ws.bp_dir, sid)
+        drain = app.config.get("drain_formula_trigger_outbox")
+        try:
+            pending_triggers = read_layout(ws.bp_dir).get("_formula_trigger_outbox")
+        except LayoutRecoveryRequired:
+            return
+        if drain and pending_triggers:
+            socketio.start_background_task(drain, ws.bp_dir, ws.id)
+
+    app.config["send_workspace_state"] = send_workspace_state
 
     @socketio.on("connect")
     def on_connect(auth_data=None):
@@ -491,21 +510,7 @@ def create_app(
                 return False
             sync_deploy_label_config(ws.bp_dir)
             join_room(ws.id)
-            state = load_state(ws.bp_dir, ws.path)
-            state["workspaceId"] = ws.id
-            state["globalSettings"] = load_global_settings(manager.global_dir)
-            socketio.emit("state:init", state, to=request.sid)
-            service_worker_mod.emit_workspace_states(
-                ws.bp_dir,
-                ws.id,
-                socketio=socketio,
-                to=request.sid,
-            )
-            _notify_formula_trigger_dead_letters(ws.bp_dir, request.sid)
-            drain = app.config.get("drain_formula_trigger_outbox")
-            pending_triggers = read_json(os.path.join(ws.bp_dir, "layout.json")).get("_formula_trigger_outbox")
-            if drain and pending_triggers:
-                socketio.start_background_task(drain, ws.bp_dir, ws.id)
+            send_workspace_state(ws, request.sid)
             return
 
         join_room("authenticated")
@@ -513,21 +518,7 @@ def create_app(
         ws = manager.get_or_activate(startup_id)
         if ws:
             join_room(ws.id)
-            state = load_state(ws.bp_dir, ws.path, workspace_display=ws.name)
-            state["workspaceId"] = ws.id
-            state["globalSettings"] = load_global_settings(manager.global_dir)
-            socketio.emit("state:init", state, to=request.sid)
-            service_worker_mod.emit_workspace_states(
-                ws.bp_dir,
-                ws.id,
-                socketio=socketio,
-                to=request.sid,
-            )
-            _notify_formula_trigger_dead_letters(ws.bp_dir, request.sid)
-            drain = app.config.get("drain_formula_trigger_outbox")
-            pending_triggers = read_json(os.path.join(ws.bp_dir, "layout.json")).get("_formula_trigger_outbox")
-            if drain and pending_triggers:
-                socketio.start_background_task(drain, ws.bp_dir, ws.id)
+            send_workspace_state(ws, request.sid, workspace_display=ws.name)
         socketio.emit("projects:updated", manager.list_visible_projects(include_path=False), to=request.sid)
 
     @socketio.on("disconnect")
@@ -540,13 +531,24 @@ def create_app(
 
     register_events(socketio, app)
 
-    # Start time-based scheduler for each workspace
-    for ws in manager.all_workspaces():
-        scheduler = Scheduler(ws.bp_dir, socketio, ws_id=ws.id)
-        scheduler.start()
-        ws.scheduler = scheduler
+    for ws in ready_workspaces:
+        start_workspace_scheduler(ws)
 
     return app
+
+
+def prepare_workspace_runtime(ws):
+    try:
+        reconcile(ws.bp_dir)
+        service_worker_mod.start_configured_services(ws.bp_dir, ws.id, socketio)
+    except LayoutRecoveryRequired:
+        return False
+    return True
+
+
+def start_workspace_scheduler(ws):
+    ws.scheduler = Scheduler(ws.bp_dir, socketio, ws_id=ws.id)
+    ws.scheduler.start()
 
 
 def _is_safe_next(next_url):
@@ -573,12 +575,8 @@ def reconcile(bp_dir):
     references, repair interrupted in-progress tasks, and rebuild queues from
     assigned tickets so stale layout state cannot survive a restart.
     """
-    layout_path = os.path.join(bp_dir, "layout.json")
-    if not os.path.exists(layout_path):
-        return
-
     config = read_json(os.path.join(bp_dir, "config.json"))
-    layout = normalize_layout(read_json(layout_path), config=config)
+    layout = normalize_layout(read_layout(bp_dir), config=config)
     slots = layout.get("slots", [])
     if not isinstance(slots, list):
         slots = []
@@ -697,7 +695,7 @@ def reconcile(bp_dir):
         )
     else:
         bump_layout_revision(layout)
-    write_json(layout_path, normalize_layout(layout, config=config))
+    write_layout(bp_dir, normalize_layout(layout, config=config))
 
     # Check watched columns for idle on_queue workers with unclaimed tasks
     from server import workers as worker_mod
@@ -735,7 +733,12 @@ def load_state(bp_dir, workspace, workspace_display=None):
         ambient_volume = 40
     config["ambient_volume"] = max(0, min(100, ambient_volume))
     config["ambient_mute_while_idle"] = config.get("ambient_mute_while_idle") is True
-    layout = read_json(os.path.join(bp_dir, "layout.json"))
+    recovery = None
+    try:
+        layout = read_layout(bp_dir)
+    except LayoutRecoveryRequired as exc:
+        recovery = str(exc)
+        layout = {"slots": []}
     layout = serialize_layout(layout, viewer=ViewerContext(can_edit=True), config=config)
 
     # Load all tasks
@@ -755,6 +758,7 @@ def load_state(bp_dir, workspace, workspace_display=None):
         "workspace": workspace_display or workspace,
         "config": config,
         "layout": layout,
+        "layoutRecovery": recovery,
         "tasks": tasks,
         "teams": teams,
     }

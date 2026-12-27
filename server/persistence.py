@@ -6,15 +6,24 @@ import tempfile
 from pathlib import Path
 
 
-def atomic_write(path, content):
+def atomic_write(path, content, *, durable=False):
     """Write content to path atomically via temp file + rename."""
     dir_path = os.path.dirname(path)
     os.makedirs(dir_path, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=dir_path, prefix=".tmp_")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "wb" if isinstance(content, bytes) else "w") as f:
             f.write(content)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(tmp, path)
+        if durable:
+            dir_fd = os.open(dir_path, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -29,9 +38,9 @@ def read_json(path):
         return json.load(f)
 
 
-def write_json(path, data):
+def write_json(path, data, *, durable=False):
     """Write data as JSON atomically."""
-    atomic_write(path, json.dumps(data, indent=2) + "\n")
+    atomic_write(path, json.dumps(data, indent=2) + "\n", durable=durable)
 
 
 def ensure_within(path, root):

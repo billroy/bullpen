@@ -5,8 +5,10 @@ import os
 import shutil
 import tempfile
 import threading
+import weakref
 
 from server.init import init_workspace
+from server.layout_store import lock_workspace
 from server.persistence import read_json, write_json
 
 
@@ -184,6 +186,7 @@ class WorkspaceManager:
         with self._lock:
             # Check if already registered
             entry = self._find_by_path(path)
+            registered = entry is not None
             if entry:
                 ws_id = entry["id"]
                 # Update name if provided
@@ -200,8 +203,15 @@ class WorkspaceManager:
 
             # Initialize workspace if not already active
             if ws_id not in self._workspaces:
-                bp_dir = init_workspace(path)
                 ws = WorkspaceState(ws_id, path, entry["name"])
+                os.makedirs(ws.bp_dir, exist_ok=True)
+                lease = lock_workspace(ws.bp_dir)
+                ws.close_layout_lease = weakref.finalize(ws, os.close, lease)
+                try:
+                    init_workspace(path, registered=registered)
+                except BaseException:
+                    ws.close_layout_lease()
+                    raise
                 self._workspaces[ws_id] = ws
 
             return ws_id
@@ -213,8 +223,10 @@ class WorkspaceManager:
         """
         with self._lock:
             ws = self._workspaces.pop(workspace_id, None)
-            if ws and ws.scheduler:
-                ws.scheduler.stop()
+            if ws:
+                if ws.scheduler:
+                    ws.scheduler.stop()
+                ws.close_layout_lease()
 
             self._registry = [e for e in self._registry if e["id"] != workspace_id]
             self._save_registry()

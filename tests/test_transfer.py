@@ -392,7 +392,7 @@ class TestTransferAtomicity:
         bp_a = manager.get_bp_dir(id_a)
         _set_worker(bp_a, 0, _make_worker("Alpha"))
 
-        with patch("server.transfer.write_json", side_effect=IOError("disk full")):
+        with patch("server.transfer.write_layout", side_effect=IOError("disk full")):
             with pytest.raises(TransferError, match="destination write failed"):
                 transfer_worker(manager, id_a, 0, id_b, None, "move")
 
@@ -408,14 +408,16 @@ class TestTransferAtomicity:
         _set_worker(bp_a, 0, _make_worker("Alpha"))
         calls = 0
 
-        def fail_source_write(path, payload):
+        from server.layout_store import write_layout
+
+        def fail_source_write(bp_dir, payload):
             nonlocal calls
             calls += 1
             if calls == 2:
                 raise IOError("source disk full")
-            return write_json(path, payload)
+            return write_layout(bp_dir, payload)
 
-        with patch("server.transfer.write_json", side_effect=fail_source_write):
+        with patch("server.transfer.write_layout", side_effect=fail_source_write):
             with pytest.raises(TransferError, match="destination copy was rolled back"):
                 transfer_worker(manager, id_a, 0, id_b, None, "move")
 

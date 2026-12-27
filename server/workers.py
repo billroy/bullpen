@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timezone
 from dataclasses import dataclass
 
+from server.layout_store import read_layout, write_layout, LayoutRecoveryRequired, RECOVERY_PAUSE, recovery_paused
 from server.agents import get_adapter
 from server.display_text import normalize_display_text
 from server.init import DEFAULT_AGENT_TIMEOUT_SECONDS
@@ -474,7 +475,7 @@ def worker_automation_paused(bp_dir):
         config = read_json(os.path.join(bp_dir, "config.json"))
     except Exception:
         return False
-    return bool(config.get("worker_automation_paused"))
+    return bool(config.get("worker_automation_paused") or config.get(RECOVERY_PAUSE))
 
 
 def _worker_obeys_automation_pause(worker):
@@ -493,13 +494,15 @@ def worker_start_blocked(bp_dir, worker):
         queue = worker.get("task_queue") or []
         if queue and queue[0] == held_task_id:
             return True, "stopped"
-    if _worker_obeys_automation_pause(worker) and worker_automation_paused(bp_dir):
+    if worker_automation_paused(bp_dir) and (
+        _worker_obeys_automation_pause(worker) or recovery_paused(bp_dir)
+    ):
         return True, "automation paused"
     return False, None
 
 
 def _load_layout(bp_dir):
-    layout = read_json(os.path.join(bp_dir, "layout.json"))
+    layout = read_layout(bp_dir)
     try:
         config = read_json(os.path.join(bp_dir, "config.json"))
     except Exception:
@@ -520,7 +523,7 @@ def _save_layout(bp_dir, layout):
     bump_layout_revision(normalized)
     layout.clear()
     layout.update(normalized)
-    write_json(os.path.join(bp_dir, "layout.json"), layout)
+    write_layout(bp_dir, layout)
 
 
 def _sort_worker_queue_for_priority(bp_dir, worker, *, preserve_head=False):
@@ -553,7 +556,7 @@ def check_watch_columns(bp_dir, task_status, socketio=None, ws_id=None, exclude_
     """
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     if worker_automation_paused(bp_dir):
         return
@@ -607,7 +610,7 @@ def _refill_from_watch_column(bp_dir, slot_index, socketio=None, ws_id=None):
     watch_column for unclaimed tasks and claim the highest-priority eldest one."""
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     if worker_automation_paused(bp_dir):
         return
@@ -702,7 +705,7 @@ def _defer_start_worker(
                 return
             try:
                 layout = _load_layout(bp_dir)
-            except FileNotFoundError:
+            except LayoutRecoveryRequired:
                 return
             slots = layout.get("slots", [])
             if slot_index >= len(slots):
@@ -735,7 +738,7 @@ def drain_runnable_queues(bp_dir, socketio=None, ws_id=None):
     """Kick idle auto-start workers that already have queued work."""
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     automation_paused = worker_automation_paused(bp_dir)
     for slot_index, worker in enumerate(layout.get("slots", [])):
@@ -838,7 +841,7 @@ def start_worker(bp_dir, slot_index, socketio=None, ws_id=None, expected_task_id
     """
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     slots = layout.get("slots", [])
     if slot_index >= len(slots):
@@ -899,7 +902,7 @@ def _begin_run(bp_dir, slot_index, *, trigger_kind="manual", trigger_label="manu
     """
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return None
     slots = layout.get("slots", [])
     if slot_index >= len(slots):
@@ -970,7 +973,7 @@ def _commit_run_start(bp_dir, slot_index, task_id, socketio, ws_id, worker_updat
     with _write_lock:
         try:
             layout = _load_layout(bp_dir)
-        except FileNotFoundError:
+        except LayoutRecoveryRequired:
             return None
         slots = layout.get("slots", [])
         if slot_index >= len(slots):
@@ -1133,7 +1136,7 @@ def _run_shell_worker(bp_dir, slot_index, socketio=None, ws_id=None, expected_ta
     """Shell worker backend: validates config, prepares payload, launches shell."""
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     slots = layout.get("slots", [])
     if slot_index >= len(slots):
@@ -1200,7 +1203,7 @@ def _run_marker_worker(bp_dir, slot_index, socketio=None, ws_id=None, expected_t
     """Marker worker backend: no subprocess, immediate disposition application."""
     try:
         preflight_layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     preflight_slots = preflight_layout.get("slots", [])
     preflight_worker = preflight_slots[slot_index] if slot_index < len(preflight_slots) else None
@@ -1526,7 +1529,7 @@ def complete_notification_delivery(bp_dir, slot_index, delivery_id, task_id, sta
     with _write_lock:
         try:
             layout = _load_layout(bp_dir)
-        except FileNotFoundError:
+        except LayoutRecoveryRequired:
             return False
         slots = layout.get("slots", [])
         if slot_index < 0 or slot_index >= len(slots):
@@ -1773,7 +1776,7 @@ def _block_agent_start_failure(bp_dir, slot_index, task_id, error_msg, socketio=
     """
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return
     worker = None
     if slot_index < len(layout.get("slots", [])):
@@ -1921,7 +1924,7 @@ def stop_line_workers(bp_dir, socketio=None, ws_id=None):
     """Stop active non-service workers for an emergency automation hold."""
     try:
         layout = _load_layout(bp_dir)
-    except FileNotFoundError:
+    except LayoutRecoveryRequired:
         return 0
     stopped = 0
     for slot_index, worker in enumerate(layout.get("slots", [])):
@@ -3925,7 +3928,7 @@ def _on_agent_error(
     with _write_lock:
         try:
             layout = _load_layout(bp_dir)
-        except FileNotFoundError:
+        except LayoutRecoveryRequired:
             return
         worker = layout["slots"][slot_index]
         if not worker:
@@ -4033,7 +4036,7 @@ def _retry_worker_after_delay(bp_dir, slot_index, task_id, retry_delay, socketio
     with _write_lock:
         try:
             layout = _load_layout(bp_dir)
-        except FileNotFoundError:
+        except LayoutRecoveryRequired:
             return
         slots = layout.get("slots", [])
         if slot_index >= len(slots):

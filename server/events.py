@@ -17,6 +17,7 @@ from flask import request
 from flask_socketio import emit, join_room, rooms
 
 from server import tasks as task_mod
+from server.layout_store import read_layout, write_layout, LayoutError, LayoutRecoveryRequired, RECOVERY_PAUSE, recovery_paused
 from server.archive_transport import (
     detect_import_archive_type,
     export_all_zip_bytes,
@@ -487,7 +488,7 @@ def _classify_chat_provider_error(provider, *texts, model=None):
 
 
 def _load_layout(bp_dir):
-    layout = read_json(os.path.join(bp_dir, "layout.json"))
+    layout = read_layout(bp_dir)
     try:
         config = read_json(os.path.join(bp_dir, "config.json"))
     except Exception:
@@ -505,7 +506,7 @@ def _save_layout(bp_dir, layout, *, bump_revision=True):
         bump_layout_revision(normalized)
     layout.clear()
     layout.update(normalized)
-    write_json(os.path.join(bp_dir, "layout.json"), layout)
+    write_layout(bp_dir, layout)
 
 
 def _safe_legacy_cols(config):
@@ -585,6 +586,13 @@ def _write_runtime_mcp_config(app, bp_dir):
 def register_events(socketio, app):
     """Register all socket.io event handlers."""
 
+    @socketio.on_error()
+    def on_socket_error(exc):
+        if isinstance(exc, LayoutError):
+            emit("error", {"message": str(exc)})
+            return
+        raise exc
+
     def _resolve(data):
         """Resolve workspaceId from event data, return (workspace_id, bp_dir)."""
         manager = app.config["manager"]
@@ -608,7 +616,9 @@ def register_events(socketio, app):
             emit("error", {"message": "No active workspace. Add or select a project first."})
             return None, None
         try:
-            return ws_id, manager.get_bp_dir(ws_id)
+            bp_dir = manager.get_bp_dir(ws_id)
+            _require_layout(bp_dir, ws_id)
+            return ws_id, bp_dir
         except KeyError:
             emit("error", {"message": f"Unknown workspace: {ws_id}"})
             return None, None
@@ -645,6 +655,13 @@ def register_events(socketio, app):
             "function": detail,
         })
 
+    def _require_layout(bp_dir, ws_id):
+        try:
+            read_layout(bp_dir)
+        except LayoutRecoveryRequired as exc:
+            socketio.emit("layout:recovery-required", {"workspaceId": ws_id, "message": str(exc)}, to=ws_id)
+            raise
+
     def _ensure_workspace_membership(ws_id):
         """Ensure the current socket is joined to the target workspace room.
 
@@ -655,14 +672,14 @@ def register_events(socketio, app):
         if not ws_id:
             emit("error", {"message": "Missing workspaceId"})
             return False
-        if ws_id in rooms(request.sid):
-            return True
         manager = app.config["manager"]
         ws = manager.get_or_activate(ws_id)
         if not ws:
             emit("error", {"message": f"Unknown workspace: {ws_id}"})
             return False
-        join_room(ws_id)
+        if ws_id not in rooms(request.sid):
+            join_room(ws_id)
+        _require_layout(ws.bp_dir, ws_id)
         return True
 
     def _emit(event, payload, ws_id):
@@ -700,7 +717,7 @@ def register_events(socketio, app):
         ws = manager.get_or_activate(ws_id)
         if not ws:
             return
-        layout = read_json(os.path.join(ws.bp_dir, "layout.json"))
+        layout = read_layout(ws.bp_dir)
         config = read_json(os.path.join(ws.bp_dir, "config.json"))
         layout = serialize_layout(layout, viewer=ViewerContext(can_edit=True), config=config)
         _emit("layout:updated", layout, ws.id)
@@ -769,7 +786,7 @@ def register_events(socketio, app):
                 with _write_lock:
                     try:
                         result = fn(data)
-                    except ValidationError as e:
+                    except (ValidationError, LayoutError) as e:
                         callbacks.clear()
                         emit("error", {"message": str(e)})
                     except Exception:
@@ -792,7 +809,7 @@ def register_events(socketio, app):
 
     def _normalized_worker_slots_for_bp(bp_dir):
         config = read_json(os.path.join(bp_dir, "config.json"))
-        layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+        layout = normalize_layout(read_layout(bp_dir), config=config)
         slots = layout.get("slots", [])
         return slots if isinstance(slots, list) else []
 
@@ -2529,8 +2546,8 @@ def register_events(socketio, app):
                 source_layout_path = os.path.join(source_ws.bp_dir, "layout.json")
                 destination_layout_path = os.path.join(destination_ws.bp_dir, "layout.json")
                 restore_files = [
-                    {"path": source_layout_path, "content": read_json(source_layout_path)},
-                    {"path": destination_layout_path, "content": read_json(destination_layout_path)},
+                    {"path": source_layout_path, "content": read_layout(source_ws.bp_dir)},
+                    {"path": destination_layout_path, "content": read_layout(destination_ws.bp_dir)},
                 ]
                 try:
                     group_operation_path = begin_operation(
@@ -3537,7 +3554,7 @@ def register_events(socketio, app):
                 trigger_retry_deadlines.pop(bp_dir, None)
             try:
                 _drain_formula_trigger_outbox(bp_dir, ws_id)
-            except FileNotFoundError:
+            except (FileNotFoundError, LayoutRecoveryRequired):
                 # The workspace may have been removed while a persisted retry
                 # was sleeping. There is no outbox left to recover in that
                 # case, so let the background task end quietly.
@@ -3561,6 +3578,8 @@ def register_events(socketio, app):
         return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
 
     def _drain_formula_trigger_outbox(bp_dir, ws_id):
+        if recovery_paused(bp_dir):
+            return
         with trigger_drain_locks_guard:
             drain_lock = trigger_drain_locks.setdefault(bp_dir, threading.Lock())
         if not drain_lock.acquire(blocking=False):
@@ -4073,8 +4092,10 @@ def register_events(socketio, app):
         write_json(os.path.join(bp_dir, "config.json"), config)
         _emit("config:updated", config, ws_id)
 
-    def _set_worker_automation_paused(bp_dir, ws_id, paused):
+    def _set_worker_automation_paused(bp_dir, ws_id, paused, *, resume_recovery=False):
         config = read_json(os.path.join(bp_dir, "config.json"))
+        if resume_recovery:
+            config.pop(RECOVERY_PAUSE, None)
         config["worker_automation_paused"] = bool(paused)
         write_json(os.path.join(bp_dir, "config.json"), config)
         _emit("config:updated", config, ws_id)
@@ -4104,6 +4125,10 @@ def register_events(socketio, app):
                 continue
             ws = manager.get_or_activate(project.get("id"))
             if ws:
+                try:
+                    read_layout(ws.bp_dir)
+                except LayoutRecoveryRequired:
+                    continue
                 targets.append(ws)
         return targets
 
@@ -4127,8 +4152,12 @@ def register_events(socketio, app):
     @with_lock
     def on_workers_resume_automation(data):
         ws_id, bp_dir = _resolve(data)
-        _set_worker_automation_paused(bp_dir, ws_id, False)
+        was_recovered = recovery_paused(bp_dir)
+        _set_worker_automation_paused(bp_dir, ws_id, False, resume_recovery=True)
         _resume_worker_automation(bp_dir, socketio, ws_id)
+        if was_recovered:
+            service_worker_mod.start_configured_services(bp_dir, ws_id, socketio)
+            _after_commit(lambda: _drain_formula_trigger_outbox(bp_dir, ws_id))
         _emit("toast", {
             "message": "Worker automation resumed.",
             "level": "info",
@@ -4169,7 +4198,7 @@ def register_events(socketio, app):
     def on_workers_resume_all_automation(data):
         if _forbid_mcp_all_workspace_control("workers:resume_all_automation"):
             return
-        targets = _available_workspace_targets()
+        targets = [ws for ws in _available_workspace_targets() if not recovery_paused(ws.bp_dir)]
         if not targets:
             emit("error", {"message": "No available workspaces to resume."})
             return
@@ -4377,7 +4406,7 @@ def register_events(socketio, app):
             return
 
         config = read_json(os.path.join(bp_dir, "config.json"))
-        layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+        layout = normalize_layout(read_layout(bp_dir), config=config)
         slots = layout.get("slots", [])
         if slot < 0 or slot >= len(slots) or not slots[slot]:
             _emit_service_preview_error(data, ws_id, "Service worker slot not found")
@@ -4628,24 +4657,11 @@ def register_events(socketio, app):
         # future room-scoped events for it. Other clients join when selected.
         join_room(ws_id)
 
-        # Start scheduler for new workspace
-        from server.scheduler import Scheduler
-        if not ws.scheduler:
-            scheduler = Scheduler(ws.bp_dir, socketio, ws_id=ws_id)
-            scheduler.start()
-            ws.scheduler = scheduler
-
-        # Reconcile new workspace
-        from server.app import reconcile, load_state, sync_deploy_label_config
+        from server.app import prepare_workspace_runtime, start_workspace_scheduler, sync_deploy_label_config
         sync_deploy_label_config(ws.bp_dir)
-        reconcile(ws.bp_dir)
-
-        # Send state for the new workspace to the requesting client
-        state = load_state(ws.bp_dir, ws.path, workspace_display=ws.name)
-        state["workspaceId"] = ws_id
-        state["switchTo"] = True
-        state["globalSettings"] = load_global_settings(manager.global_dir)
-        emit("state:init", state)
+        if not ws.scheduler and prepare_workspace_runtime(ws):
+            start_workspace_scheduler(ws)
+        app.config["send_workspace_state"](ws, request.sid, workspace_display=ws.name, switch_to=True)
 
         # Broadcast updated project list to authenticated clients
         socketio.emit("projects:updated", manager.list_visible_projects(include_path=False), to="authenticated")
@@ -4680,26 +4696,10 @@ def register_events(socketio, app):
             return
         join_room(ws_id)
 
-        from server.app import load_state, sync_deploy_label_config
+        from server.app import sync_deploy_label_config
         sync_deploy_label_config(ws.bp_dir)
-        state = load_state(ws.bp_dir, ws.path, workspace_display=ws.name)
-        state["workspaceId"] = ws_id
-        state["globalSettings"] = load_global_settings(manager.global_dir)
-        emit("state:init", state)
-        service_worker_mod.emit_workspace_states(
-            ws.bp_dir,
-            ws_id,
-            socketio=socketio,
-            to=request.sid,
-        )
+        app.config["send_workspace_state"](ws, request.sid, workspace_display=ws.name)
         _emit_chat_tabs(ws_id, sid=request.sid)
-        private_layout = read_json(os.path.join(ws.bp_dir, "layout.json"))
-        notify_dead_letters = app.config.get("notify_formula_trigger_dead_letters")
-        if callable(notify_dead_letters):
-            notify_dead_letters(ws.bp_dir, request.sid)
-        pending_triggers = private_layout.get(FORMULA_TRIGGER_OUTBOX_KEY)
-        if pending_triggers:
-            socketio.start_background_task(_drain_formula_trigger_outbox, ws.bp_dir, ws_id)
 
     @socketio.on("project:add")
     @with_lock
@@ -5496,6 +5496,11 @@ def register_events(socketio, app):
 
     app.config["drain_formula_trigger_outbox"] = _drain_formula_trigger_outbox
     for workspace in app.config["manager"].all_workspaces():
-        pending = read_json(os.path.join(workspace.bp_dir, "layout.json")).get(FORMULA_TRIGGER_OUTBOX_KEY)
+        if recovery_paused(workspace.bp_dir):
+            continue
+        try:
+            pending = read_layout(workspace.bp_dir).get(FORMULA_TRIGGER_OUTBOX_KEY)
+        except LayoutRecoveryRequired:
+            continue
         if pending:
             _schedule_trigger_retry(workspace.bp_dir, workspace.id, 0)

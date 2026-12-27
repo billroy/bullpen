@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 
+from server.layout_store import RECOVERY_EPOCH
 from server.model_aliases import normalize_model
 from server.prompt_hardening import normalize_trust_mode, TRUST_MODE_TRUSTED, TRUST_MODE_UNTRUSTED
 from server.values import (
@@ -663,6 +664,7 @@ def serialize_layout(layout, *, viewer, config=None):
     if config is not None:
         layout = normalize_layout(layout, config=config)
     serialized = dict(layout if isinstance(layout, dict) else {})
+    serialized.pop(RECOVERY_EPOCH, None)
     serialized.pop("_formula_trigger_outbox", None)
     serialized.pop("_formula_trigger_dead_letters", None)
     slots = serialized.get("slots", [])

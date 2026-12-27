@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 from server.init import init_workspace
+from server.layout_store import BACKUP_DIR
 from server.persistence import ensure_within, read_json, write_json
 
 
@@ -52,8 +53,8 @@ def export_workspace_zip_bytes(ws):
     with zipfile.ZipFile(mem, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if os.path.isdir(ws.bp_dir):
             for root, dirs, files in os.walk(ws.bp_dir):
-                if root == ws.bp_dir and "profiles" in dirs:
-                    dirs.remove("profiles")
+                if root == ws.bp_dir:
+                    dirs[:] = [name for name in dirs if name not in {"profiles", BACKUP_DIR}]
                 for filename in files:
                     full_path = os.path.join(root, filename)
                     rel_path = os.path.relpath(full_path, ws.path).replace(os.sep, "/")
@@ -74,8 +75,8 @@ def export_all_zip_bytes(manager):
             if not os.path.isdir(ws.bp_dir):
                 continue
             for root, dirs, files in os.walk(ws.bp_dir):
-                if root == ws.bp_dir and "profiles" in dirs:
-                    dirs.remove("profiles")
+                if root == ws.bp_dir:
+                    dirs[:] = [name for name in dirs if name not in {"profiles", BACKUP_DIR}]
                 for filename in files:
                     full_path = os.path.join(root, filename)
                     rel_path = os.path.relpath(full_path, ws.bp_dir).replace(os.sep, "/")
@@ -324,10 +325,10 @@ def import_workspace_archive_create(app, fileobj, *, name, parent_dir):
                 shutil.copytree(
                     payload_root,
                     os.path.join(staging, ".bullpen"),
-                    ignore=lambda path, names: {"profiles"} if path == payload_root else set(),
+                    ignore=lambda path, names: {"profiles", BACKUP_DIR} if path == payload_root else set(),
                 )
         _quarantine_imported_workspace(os.path.join(staging, ".bullpen"), display_name)
-        init_workspace(staging)
+        init_workspace(staging, allow_missing_layout=True)
         _reserve_import_destination(destination)
         destination_reserved = True
         shutil.copytree(

@@ -416,7 +416,7 @@ def test_bento_worker_import_rolls_back_when_layout_write_fails(tmp_workspace):
     exported = _export_worker(client, kind="worker", slot=0)
     write_json(os.path.join(bp_dir, "layout.json"), {"slots": []})
 
-    with patch("server.bento_workers.write_json", side_effect=IOError("disk full")):
+    with patch("server.bento_workers.write_layout", side_effect=IOError("disk full")):
         client.emit("bento:import", {"file": exported["data"]})
 
     error = _received(client, "bento:error")

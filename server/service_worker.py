@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, build_opener, Request
 
+from server.layout_store import read_layout, recovery_paused
 from server.persistence import read_json
 from server import tasks as task_mod
 from server.display_text import normalize_display_text
@@ -258,7 +259,7 @@ def _load_value_slots(bp_dir):
         return []
     try:
         config = read_json(os.path.join(bp_dir, "config.json"))
-        layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+        layout = normalize_layout(read_layout(bp_dir), config=config)
     except Exception:
         return []
     return layout.get("slots", [])
@@ -408,7 +409,7 @@ def _command_argv(command):
 
 def _load_service_slot(bp_dir, slot_index):
     config = read_json(os.path.join(bp_dir, "config.json"))
-    layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+    layout = normalize_layout(read_layout(bp_dir), config=config)
     slots = layout.get("slots", [])
     if slot_index is None or slot_index < 0 or slot_index >= len(slots) or not slots[slot_index]:
         raise ValueError("Service worker slot not found.")
@@ -420,7 +421,7 @@ def _load_service_slot(bp_dir, slot_index):
 
 def _load_service_layout(bp_dir):
     config = read_json(os.path.join(bp_dir, "config.json"))
-    return normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+    return normalize_layout(read_layout(bp_dir), config=config)
 
 
 def _service_order_id(order):
@@ -1325,6 +1326,12 @@ def get_controller(bp_dir, ws_id, slot, socketio=None):
 
 
 def start_service(bp_dir, ws_id, slot, socketio=None):
+    if recovery_paused(bp_dir):
+        _emit(socketio, "toast", {
+            "message": "Review the restored layout and resume project automation first.",
+            "level": "info",
+        }, ws_id)
+        return False
     worker = _load_service_slot(bp_dir, slot)
     if worker.get("paused"):
         _emit(socketio, "toast", {
@@ -1337,6 +1344,8 @@ def start_service(bp_dir, ws_id, slot, socketio=None):
 
 def start_configured_services(bp_dir, ws_id, socketio=None):
     """Start service workers that are configured to launch with Bullpen."""
+    if recovery_paused(bp_dir):
+        return []
     layout = _load_service_layout(bp_dir)
     started = []
     for slot_index, worker in enumerate(layout.get("slots", [])):
@@ -1358,6 +1367,12 @@ def stop_service(bp_dir, ws_id, slot, socketio=None):
 
 
 def restart_service(bp_dir, ws_id, slot, socketio=None):
+    if recovery_paused(bp_dir):
+        _emit(socketio, "toast", {
+            "message": "Review the restored layout and resume project automation first.",
+            "level": "info",
+        }, ws_id)
+        return False
     worker = _load_service_slot(bp_dir, slot)
     if worker.get("paused"):
         _emit(socketio, "toast", {

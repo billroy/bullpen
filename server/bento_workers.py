@@ -11,6 +11,7 @@ import os
 import re
 import zipfile
 
+from server.layout_store import read_layout, write_layout
 from server.bento_carrier import BentoCarrierError, inspect_bento
 from server import formulas as formula_mod
 from server import formula_runtime
@@ -21,7 +22,7 @@ from server.operation_journal import (
     mark_operation_committed,
     rollback_operation,
 )
-from server.persistence import read_json, write_json
+from server.persistence import read_json
 from server.worker_types import copy_worker_slot, normalize_layout
 
 
@@ -669,7 +670,7 @@ def apply_worker_bento(fileobj, *, bp_dir, placement=None, mode="merge", approva
         raise BentoCarrierError("Package does not contain workers", "missing-workers")
 
     config = read_json(os.path.join(bp_dir, "config.json"))
-    layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+    layout = normalize_layout(read_layout(bp_dir), config=config)
     layout_before = copy.deepcopy(layout)
     slots = layout.setdefault("slots", [])
     cols = _safe_cols(config)
@@ -739,7 +740,7 @@ def apply_worker_bento(fileobj, *, bp_dir, placement=None, mode="merge", approva
             "import-write-failed",
         ) from exc
     try:
-        write_json(layout_path, layout)
+        write_layout(bp_dir, layout)
         mark_operation_committed(operation_path)
     except Exception as exc:
         try:
@@ -779,7 +780,7 @@ def preview_worker_bento(fileobj, *, bp_dir):
 
     worker_payloads = _load_worker_payloads(fileobj, manifest)
     config = read_json(os.path.join(bp_dir, "config.json"))
-    layout = normalize_layout(read_json(os.path.join(bp_dir, "layout.json")), config=config)
+    layout = normalize_layout(read_layout(bp_dir), config=config)
     existing_slots = layout.get("slots", [])
     cols = _safe_cols(config)
     columns = {column.get("key") for column in config.get("columns", []) if isinstance(column, dict)}

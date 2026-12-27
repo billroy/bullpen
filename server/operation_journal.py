@@ -8,14 +8,17 @@ never rolled back.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import os
 import uuid
 from typing import Any, Iterable
 
+from server.layout_store import LayoutRecoveryRequired, RECOVERY_EPOCH, read_layout, write_layout
 from server.persistence import ensure_within, read_json, write_json
 
 
 OPERATIONS_DIRNAME = "operations"
+log = logging.getLogger(__name__)
 
 
 def _operations_dir(owner_bp_dir: str) -> str:
@@ -76,12 +79,26 @@ def rollback_operation(path: str, allowed_roots: Iterable[str]) -> None:
         finish_operation(path)
         return
     roots = [os.path.abspath(root) for root in allowed_roots]
+    layout_targets = {os.path.join(root, "layout.json"): root for root in roots}
+    replacements = []
     for entry in record.get("restore_files", []):
         if not isinstance(entry, dict):
             continue
         target = _allowed_path(str(entry.get("path") or ""), roots)
         content = entry.get("content")
-        if content is None:
+        bp_dir = layout_targets.get(target)
+        if bp_dir:
+            current = read_layout(bp_dir)
+            epoch = current.get(RECOVERY_EPOCH)
+            if epoch and (not isinstance(content, dict) or content.get(RECOVERY_EPOCH) != epoch):
+                log.warning("Skipping journal rollback over an explicitly restored layout in %s", bp_dir)
+                continue
+        replacements.append((target, content, bp_dir))
+
+    for target, content, bp_dir in replacements:
+        if bp_dir and content is not None:
+            write_layout(bp_dir, content, checkpoint=False)
+        elif content is None:
             try:
                 os.unlink(target)
             except FileNotFoundError:
@@ -114,6 +131,10 @@ def recover_pending_operations(bp_dirs: Iterable[str]) -> list[str]:
             journals.append((modified, path))
     recovered = []
     for _modified, path in sorted(journals, reverse=True):
-        rollback_operation(path, roots)
-        recovered.append(path)
+        try:
+            rollback_operation(path, roots)
+        except LayoutRecoveryRequired:
+            log.warning("Deferred operation recovery for %s until its layout is repaired", path)
+        else:
+            recovered.append(path)
     return recovered

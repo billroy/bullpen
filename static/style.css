@@ -448,6 +448,14 @@ body {
   height: 100vh;
 }
 
+.layout-recovery-banner {
+  flex: none;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--orange);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
 .app-body {
   display: flex;
   flex: 1;

@@ -77,6 +77,15 @@ def parse_args(argv=None):
     )
     mcp_token_subparsers = mcp_token_parser.add_subparsers(dest="mcp_token_action", required=True)
     mcp_token_subparsers.add_parser("rotate", help="Rotate the workspace MCP token")
+    layout_parser = subparsers.add_parser("layout", help="Inspect or restore project layout history offline")
+    layout_parser.add_argument("--workspace", default=os.getcwd(), help="Project directory")
+    layout_actions = layout_parser.add_subparsers(dest="layout_action", required=True)
+    layout_actions.add_parser("list", help="List valid snapshots, newest first")
+    layout_preview = layout_actions.add_parser("preview", help="Show slot changes and affected ticket assignments")
+    layout_preview.add_argument("snapshot")
+    layout_restore = layout_actions.add_parser("restore", help="Restore a snapshot with the project paused")
+    layout_restore.add_argument("snapshot")
+    layout_restore.add_argument("--yes", action="store_true", required=True, help="Confirm the replacement after preview")
     ticket_parser = subparsers.add_parser(
         "ticket",
         help="Manage Bullpen tickets through the running server",
@@ -410,6 +419,31 @@ def _ticket_summary(ticket):
         "type": ticket.get("type"),
         "priority": ticket.get("priority"),
     }
+
+
+def run_layout_cli(args):
+    import json
+    from server.layout_store import lock_workspace, preview_restore, restore_layout, valid_snapshots
+
+    bp_dir = os.path.join(os.path.realpath(args.workspace), ".bullpen")
+    try:
+        lease = lock_workspace(bp_dir, offline=True)
+        try:
+            if args.layout_action == "list":
+                result = {"snapshots": valid_snapshots(bp_dir)}
+            else:
+                result = preview_restore(bp_dir, args.snapshot)
+                if args.layout_action == "restore":
+                    preserved = restore_layout(bp_dir, args.snapshot)
+                    result["preserved_layout"] = str(preserved) if preserved else None
+                    result["project_paused"] = True
+            print(json.dumps(result, indent=2))
+        finally:
+            os.close(lease)
+    except (OSError, ValueError) as exc:
+        print(f"Layout recovery error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def run_ticket_cli(args):
@@ -780,6 +814,8 @@ def main():
         sys.exit(run_mcp_cli(args))
     if args.command == "mcp-token":
         sys.exit(run_mcp_token_cli(args))
+    if args.command == "layout":
+        sys.exit(run_layout_cli(args))
     if args.command == "ticket":
         sys.exit(run_ticket_cli(args))
     if args.command == "config-migrate":

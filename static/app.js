@@ -76,6 +76,7 @@ const app = createApp({
       workspace: '',
       config: { name: 'Bullpen', grid: { layout: 'medium', columnWidth: 220, viewportOrigin: { col: 0, row: 0 } }, columns: [], ambient_preset: null, ambient_volume: 40, ambient_mute_while_idle: false, worker_automation_paused: false },
       layout: { slots: [] },
+      layoutRecovery: null,
       tasks: [],
       teams: [],
       filesVersion: 0,
@@ -93,6 +94,7 @@ const app = createApp({
         workspace: '',
         config: { name: 'Bullpen', grid: { layout: 'medium', columnWidth: 220, viewportOrigin: { col: 0, row: 0 } }, columns: [], ambient_preset: null, ambient_volume: 40, ambient_mute_while_idle: false, worker_automation_paused: false },
         layout: { slots: [] },
+        layoutRecovery: null,
         tasks: [],
         archivedTasks: [],
         teams: [],
@@ -113,6 +115,7 @@ const app = createApp({
       state.workspace = ws.workspace;
       state.config = ws.config;
       state.layout = ws.layout;
+      state.layoutRecovery = ws.layoutRecovery;
       state.tasks = ws.tasks;
       state.teams = ws.teams;
       state.filesVersion = ws.filesVersion;
@@ -923,8 +926,9 @@ const app = createApp({
       const ws = _getWs(wsId);
       ws.workspace = data.workspace;
       ws.config = _normalizeConfig(data.config);
+      ws.layoutRecovery = data.layoutRecovery || null;
       const incomingRevision = Number(data.layout?.workspace_revision || 0);
-      const acceptLayout = !ws.layout || (
+      const acceptLayout = ws.layoutRecovery || !ws.layout || (
         incomingRevision > 0
           ? incomingRevision >= ws.workspaceRevision
           : ws.workspaceRevision <= 0
@@ -949,8 +953,18 @@ const app = createApp({
         _applyWorkspaceProviderColors(wsId);
         _updateDocumentTitle();
       }
-      socket.emit('chat:tabs:request', { workspaceId: wsId });
-      requestTerminalResume(wsId);
+      if (!ws.layoutRecovery) {
+        socket.emit('chat:tabs:request', { workspaceId: wsId });
+        requestTerminalResume(wsId);
+      }
+    });
+
+    socket.on('layout:recovery-required', (data) => {
+      const ws = _getWs(data.workspaceId);
+      ws.layoutRecovery = data.message;
+      ws.layout = { slots: [] };
+      ws.workspaceRevision = 0;
+      if (_isActive(data.workspaceId)) _syncToView(data.workspaceId);
     });
 
     socket.on('task:created', (task) => {
@@ -3002,6 +3016,12 @@ const app = createApp({
         @run-palette-input="runPaletteInput"
         @toast="addToast"
       />
+      <div v-if="state.layoutRecovery" class="layout-recovery-banner" role="alert">
+        {{ state.layoutRecovery }}
+      </div>
+      <div v-else-if="state.config.layout_recovery_paused" class="layout-recovery-banner" role="status">
+        Layout restored. Review the workers and ticket assignments, then resume automation for this project.
+      </div>
       <div class="app-body">
         <LeftPane
           :tasks="state.tasks"
