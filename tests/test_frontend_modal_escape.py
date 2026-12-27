@@ -25,5 +25,5 @@ def test_worker_config_modal_supports_escape_close():
 def test_add_worker_library_modal_supports_escape_close_and_focus():
     text = _read("static/components/BullpenTab.js")
     assert "class=\"modal-overlay\"" in text
-    assert "@keydown.escape=\"closeLibrary\"" in text
-    assert "this.$nextTick(() => this.$refs.libraryOverlay?.focus());" in text
+    assert "@keydown.escape.stop=\"closeLibrary\"" in text
+    assert "this.$nextTick(() => this.$refs.libraryType?.focus());" in text

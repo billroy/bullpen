@@ -4086,100 +4086,27 @@ body.worker-singleton-dragging * {
   line-height: 1.25;
 }
 
-/* === Profile Library === */
-.profile-library {
-  max-height: 400px;
-  overflow-y: auto;
-}
-
-.profile-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.profile-item:hover {
-  background: var(--bg-hover);
-}
-
-.profile-name {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.profile-agent {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-/* === Worker type picker & Shell worker config === */
+/* === Add Worker dialog === */
 .worker-library-modal {
-  min-width: 460px;
+  width: 400px;
 }
 
-.worker-type-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border-color, #e5e7eb);
-}
-
-.worker-type-tab {
-  display: inline-flex;
-  align-items: center;
+.worker-library-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
-  padding: 8px 14px;
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: 13px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.worker-type-tab:hover:not(.worker-type-tab--disabled) {
-  color: var(--text-primary);
-}
-
-.worker-type-tab.active {
-  color: var(--text-primary);
-  border-bottom-color: var(--accent, #3b82f6);
-  font-weight: 500;
-}
-
-.worker-type-tab--disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.worker-type-tab i {
-  width: 14px;
-  height: 14px;
-}
-
-.shell-library {
-  padding: 16px 20px 20px;
-}
-
-.shell-library-intro {
-  margin: 0 0 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.shell-library-hint {
-  margin: 8px 0 0;
   font-size: 12px;
-  color: var(--text-muted);
 }
 
+.worker-library-field .form-select {
+  width: 100%;
+}
+
+.worker-library-modal .modal-footer {
+  justify-content: flex-end;
+}
+
+/* === Shell worker config === */
 .shell-warning {
   padding: 10px 12px;
   margin: 10px 0;

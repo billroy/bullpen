@@ -94,10 +94,8 @@ def test_grid_geometry_exposes_cell_reference_helpers_used_by_bullpen_tab():
 def test_value_worker_can_be_created_from_library():
     text = (ROOT / "static" / "components" / "BullpenTab.js").read_text()
 
-    assert "libraryMode === 'value'" in text
-    assert 'data-lucide="equal"' in text
-    assert "Blank value worker" in text
-    assert "addValueWorker()" in text
+    assert "{ id: 'value', label: 'Value'" in text
+    assert "case 'value': return this.addValueWorker();" in text
     assert "type: 'value'" in text
     assert "value_type: 'auto'" in text
     assert "unit: ''" in text

@@ -55,8 +55,9 @@ def test_value_number_formatting_and_string_preservation_in_chromium():
                 viewport.focus()
                 viewport.press("Enter")
                 page.get_by_role("button", name="Add Worker").click()
-                page.get_by_role("tab", name="Value").click()
-                page.get_by_text("Blank value worker", exact=True).click()
+                add_worker = page.get_by_role("dialog", name="Add Worker")
+                add_worker.get_by_label("Worker type").select_option(label="Value")
+                add_worker.get_by_role("button", name="Add", exact=True).click()
 
                 modal = page.locator(".modal.modal-wide")
                 modal.get_by_role("textbox", name="Name", exact=True).fill("Revenue")

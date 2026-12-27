@@ -112,8 +112,9 @@ def test_notification_dialog_controls_and_run_menu_with_playwright():
                 viewport.focus()
                 viewport.press("Enter")
                 page.get_by_role("button", name="Add Worker").click()
-                page.get_by_role("tab", name="Notification").click()
-                page.get_by_text("Blank notification worker", exact=True).click()
+                add_worker = page.get_by_role("dialog", name="Add Worker")
+                add_worker.get_by_label("Worker type").select_option(label="Notification")
+                add_worker.get_by_role("button", name="Add", exact=True).click()
 
                 modal = page.locator(".modal.modal-wide")
                 modal.get_by_role("textbox", name="Name", exact=True).fill("Playwright Notify")

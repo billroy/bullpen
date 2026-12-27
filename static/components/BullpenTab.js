@@ -1,3 +1,12 @@
+const ADD_WORKER_TYPES = [
+  { id: 'ai', label: 'AI', description: 'Uses an AI agent to work on tickets.' },
+  { id: 'shell', label: 'Shell', description: 'Runs a shell command for a ticket.' },
+  { id: 'service', label: 'Service', description: 'Manages a long-running process.' },
+  { id: 'marker', label: 'Marker', description: 'Labels a cell, provides a jump target, or passes tickets through.' },
+  { id: 'notification', label: 'Notification', description: 'Alerts you with a toast, speech, sound, or flash.' },
+  { id: 'value', label: 'Value', description: 'Stores a named value or calculates a formula.' },
+];
+
 const WORKER_GRID_VIEWPORT_STORAGE_KEY = 'bullpen.workerGridViewportOrigins';
 
 function normalizeStoredViewportOrigin(value) {
@@ -43,6 +52,8 @@ const BullpenTab = {
     return {
       showLibrary: false,
       libraryMode: 'ai',
+      workerTypes: ADD_WORKER_TYPES,
+      selectedShellExampleId: '',
       shellExamples: [],
       shellExamplesLoaded: false,
       showGoTo: false,
@@ -384,101 +395,41 @@ const BullpenTab = {
         v-if="showLibrary"
         class="modal-overlay"
         @click.self="closeLibrary"
-        @keydown.escape="closeLibrary"
-        tabindex="0"
-        ref="libraryOverlay"
+        @keydown.escape.stop="closeLibrary"
       >
-        <div class="modal worker-library-modal">
+        <form class="modal worker-library-modal" role="dialog" aria-modal="true"
+              aria-labelledby="add-worker-title" @submit.prevent="addSelectedWorker">
           <div class="modal-header">
-            <h2>Add Worker</h2>
-            <button class="btn btn-icon" @click="closeLibrary">&times;</button>
+            <h2 id="add-worker-title">Add Worker</h2>
           </div>
-          <div class="worker-type-tabs" role="tablist" aria-label="Worker type">
-            <button class="worker-type-tab" :class="{ active: libraryMode === 'ai' }"
-                    role="tab" :aria-selected="libraryMode === 'ai'"
-                    @click="libraryMode = 'ai'">
-              <i data-lucide="bot" aria-hidden="true"></i>
-              <span>AI</span>
-            </button>
-            <button class="worker-type-tab" :class="{ active: libraryMode === 'shell' }"
-                    role="tab" :aria-selected="libraryMode === 'shell'"
-                    @click="libraryMode = 'shell'">
-              <i data-lucide="terminal" aria-hidden="true"></i>
-              <span>Shell</span>
-            </button>
-            <button class="worker-type-tab" :class="{ active: libraryMode === 'service' }"
-                    role="tab" :aria-selected="libraryMode === 'service'"
-                    @click="libraryMode = 'service'">
-              <i data-lucide="server-cog" aria-hidden="true"></i>
-              <span>Service</span>
-            </button>
-            <button class="worker-type-tab" :class="{ active: libraryMode === 'marker' }"
-                    role="tab" :aria-selected="libraryMode === 'marker'"
-                    @click="libraryMode = 'marker'">
-              <i data-lucide="square-dot" aria-hidden="true"></i>
-              <span>Marker</span>
-            </button>
-            <button class="worker-type-tab" :class="{ active: libraryMode === 'notification' }"
-                    role="tab" :aria-selected="libraryMode === 'notification'"
-                    @click="libraryMode = 'notification'">
-              <i data-lucide="bell-ring" aria-hidden="true"></i>
-              <span>Notification</span>
-            </button>
-            <button class="worker-type-tab" :class="{ active: libraryMode === 'value' }"
-                    role="tab" :aria-selected="libraryMode === 'value'"
-                    @click="libraryMode = 'value'">
-              <i data-lucide="equal" aria-hidden="true"></i>
-              <span>Value</span>
-            </button>
-          </div>
-          <div v-if="libraryMode === 'ai'" class="modal-body profile-library">
-            <button type="button" class="btn" @click="createWorkerAndOpenConfig({ type: 'ai' })">
-              Add AI Worker
-            </button>
-          </div>
-          <div v-else-if="libraryMode === 'shell'" class="modal-body profile-library">
-            <div class="profile-item profile-item--blank"
-                 @click="addShellWorker()">
-              <span class="profile-name">Blank shell worker</span>
-              <span class="profile-agent">configure from scratch</span>
+          <div class="modal-body">
+            <div class="worker-library-field">
+              <label class="form-label" for="add-worker-type">Worker type</label>
+              <select id="add-worker-type" class="form-select" v-model="libraryMode"
+                      ref="libraryType" aria-describedby="add-worker-description"
+                      @keydown.shift.tab.prevent="$refs.libraryAdd.focus()">
+                <option v-for="type in workerTypes" :key="type.id" :value="type.id">{{ type.label }}</option>
+              </select>
+              <p id="add-worker-description" class="form-hint" aria-live="polite">{{ workerTypeDescription }}</p>
             </div>
-            <div v-for="ex in platformShellExamples" :key="ex.id"
-                 class="profile-item"
-                 :title="ex.description"
-                 @click="addShellWorker(ex)">
-              <span class="profile-name">{{ ex.name }}</span>
-              <span class="profile-agent">{{ ex.description }}</span>
+            <div v-if="libraryMode === 'shell'" class="worker-library-field">
+              <label class="form-label" for="add-worker-shell-example">Start from</label>
+              <select id="add-worker-shell-example" class="form-select" v-model="selectedShellExampleId"
+                      :aria-describedby="selectedShellExample ? 'add-worker-example-description' : null">
+                <option value="">Blank worker</option>
+                <option v-for="example in platformShellExamples" :key="example.id" :value="example.id">{{ example.name }}</option>
+              </select>
+              <p v-if="selectedShellExample" id="add-worker-example-description" class="form-hint">
+                {{ selectedShellExample.description }}
+              </p>
             </div>
           </div>
-          <div v-else-if="libraryMode === 'service'" class="modal-body profile-library">
-            <div class="profile-item profile-item--blank"
-                 @click="addServiceWorker()">
-              <span class="profile-name">Blank service worker</span>
-              <span class="profile-agent">long-running process</span>
-            </div>
+          <div class="modal-footer">
+            <button type="button" class="btn" @click="closeLibrary">Cancel</button>
+            <button type="submit" class="btn btn-primary" ref="libraryAdd"
+                    @keydown.tab.exact.prevent="$refs.libraryType.focus()">Add</button>
           </div>
-          <div v-else-if="libraryMode === 'marker'" class="modal-body profile-library">
-            <div class="profile-item profile-item--blank"
-                 @click="addMarkerWorker()">
-              <span class="profile-name">Blank marker worker</span>
-              <span class="profile-agent">label, jump target, pass-through</span>
-            </div>
-          </div>
-          <div v-else-if="libraryMode === 'notification'" class="modal-body profile-library">
-            <div class="profile-item profile-item--blank"
-                 @click="addNotificationWorker()">
-              <span class="profile-name">Blank notification worker</span>
-              <span class="profile-agent">toast, speech, sound, flash</span>
-            </div>
-          </div>
-          <div v-else-if="libraryMode === 'value'" class="modal-body profile-library">
-            <div class="profile-item profile-item--blank"
-                 @click="addValueWorker()">
-              <span class="profile-name">Blank value worker</span>
-              <span class="profile-agent">named spreadsheet value</span>
-            </div>
-          </div>
-        </div>
+        </form>
       </div>
     </div>
   `,
@@ -707,6 +658,12 @@ const BullpenTab = {
       const x = (rect?.left || 0) + this.headerWidth + p.x + this.columnWidth / 2;
       const y = (rect?.top || 0) + this.headerHeight + p.y + this.rowHeightForRow(this.ghostCell.row) / 2;
       return { position: 'fixed', top: y + 'px', left: x + 'px' };
+    },
+    workerTypeDescription() {
+      return this.workerTypes.find(type => type.id === this.libraryMode)?.description;
+    },
+    selectedShellExample() {
+      return this.platformShellExamples.find(example => example.id === this.selectedShellExampleId);
     },
     platformShellExamples() {
       const isWin = (navigator.platform || '').toLowerCase().includes('win');
@@ -2036,11 +1993,12 @@ const BullpenTab = {
     openLibraryForCoord(coord) {
       this.selectedAddCoord = { ...coord };
       this.libraryMode = 'ai';
+      this.selectedShellExampleId = '';
       this.showLibrary = true;
       this.emptyMenuCoord = null;
       this.emptyMenuPos = null;
       this.loadShellExamples();
-      this.$nextTick(() => this.$refs.libraryOverlay?.focus());
+      this.$nextTick(() => this.$refs.libraryType?.focus());
     },
     openAddWorkerForEmptyCell(coord) {
       if (!this.isWritableCoord(coord) || this.itemAtCoord(coord)) return;
@@ -2095,6 +2053,16 @@ const BullpenTab = {
         onAdded,
       });
       this.closeLibrary();
+    },
+    addSelectedWorker() {
+      switch (this.libraryMode) {
+        case 'ai': return this.createWorkerAndOpenConfig({ type: 'ai' });
+        case 'shell': return this.addShellWorker(this.selectedShellExample);
+        case 'service': return this.addServiceWorker();
+        case 'marker': return this.addMarkerWorker();
+        case 'notification': return this.addNotificationWorker();
+        case 'value': return this.addValueWorker();
+      }
     },
     addShellWorker(example) {
       const fields = { name: 'Shell worker', activation: 'on_drop' };

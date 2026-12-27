@@ -23,5 +23,6 @@ def test_add_worker_library_still_loads_shell_examples():
     text = _read("static/components/BullpenTab.js")
     assert "platformShellExamples()" in text
     assert "this.loadShellExamples();" in text
-    assert "addShellWorker(ex)" in text
+    assert "addShellWorker(this.selectedShellExample)" in text
+    assert 'v-model="selectedShellExampleId"' in text
     assert "/shell_worker_examples.json" in text

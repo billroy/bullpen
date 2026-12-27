@@ -1,10 +1,4 @@
-"""Playwright regression: Add Worker dialog tab labels must not be clipped.
-
-The worker-type tab strip grew to six tabs (AI, Shell, Service, Marker,
-Notification, Value). In a fixed-width modal the single non-wrapping flex row
-overflowed and clipped the longest label ("Notification"). The tab strip must
-wrap instead of clipping, so every tab stays fully within the dialog.
-"""
+"""Browser regression for worker type selection, dismissal, and Shell presets."""
 
 import os
 import socket
@@ -18,7 +12,7 @@ import pytest
 
 
 pytest.importorskip("playwright.sync_api")
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
 _BROWSER_CACHE = Path("/Users/bill/Library/Caches/ms-playwright")
 if _BROWSER_CACHE.exists() and not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
@@ -75,7 +69,7 @@ def _start_server(workspace, port):
     )
 
 
-def test_worker_library_tabs_are_not_clipped_with_playwright():
+def test_add_worker_dialog_with_playwright():
     with tempfile.TemporaryDirectory(prefix="bullpen_wlib_pw_") as workspace:
         port = _free_port()
         proc = _start_server(workspace, port)
@@ -95,39 +89,56 @@ def test_worker_library_tabs_are_not_clipped_with_playwright():
 
                 page.get_by_role("button", name="Workers").click()
                 viewport = page.locator(".worker-grid-viewport")
-                viewport.focus()
-                viewport.press("Enter")
-                page.get_by_role("button", name="Add Worker").click()
 
-                tabs = page.locator(".worker-type-tabs")
-                tabs.wait_for(state="visible")
+                def open_add_worker():
+                    viewport.focus()
+                    viewport.press("Enter")
+                    page.get_by_role("button", name="Add Worker", exact=True).click()
 
-                # The tab strip must not overflow horizontally: everything is
-                # either on one row or wrapped, never clipped off the edge.
-                overflow = tabs.evaluate(
-                    "el => el.scrollWidth - el.clientWidth"
+                open_add_worker()
+                dialog = page.get_by_role("dialog", name="Add Worker")
+                worker_type = dialog.get_by_label("Worker type")
+                start_from = dialog.get_by_label("Start from")
+                add_button = dialog.get_by_role("button", name="Add", exact=True)
+                expect(worker_type).to_be_focused()
+                expect(worker_type).to_have_value("ai")
+                expect(worker_type.locator("option")).to_have_text(
+                    ["AI", "Shell", "Service", "Marker", "Notification", "Value"]
                 )
-                assert overflow <= 1, f"tab strip overflows horizontally by {overflow}px"
+                expect(start_from).to_have_count(0)
 
-                # Every tab (notably the longest label, "Notification") must sit
-                # fully inside the tab strip's content box.
-                container_right = tabs.evaluate("el => el.getBoundingClientRect().right")
-                for label in ["AI", "Shell", "Service", "Marker", "Notification", "Value"]:
-                    tab = page.get_by_role("tab", name=label, exact=True)
-                    box = tab.bounding_box()
-                    assert box is not None, f"{label} tab has no layout box"
-                    tab_right = box["x"] + box["width"]
-                    assert tab_right <= container_right + 1, (
-                        f"{label} tab is clipped: right={tab_right} "
-                        f"exceeds strip right={container_right}"
-                    )
+                worker_type.press("Shift+Tab")
+                expect(add_button).to_be_focused()
+                add_button.press("Tab")
+                expect(worker_type).to_be_focused()
 
-                # The "Notification" label itself must render in full (no
-                # text truncation inside its own button).
-                notif_clip = page.get_by_role("tab", name="Notification", exact=True).evaluate(
-                    "el => el.scrollWidth - el.clientWidth"
+                worker_type.select_option("shell")
+                expect(start_from).to_have_value("")
+                start_from.select_option("tag-router")
+                expect(dialog.get_by_text("Pass bug tickets", exact=False)).to_be_visible()
+                dialog.get_by_role("button", name="Cancel").click()
+                expect(dialog).to_be_hidden()
+                expect(viewport).to_be_focused()
+                expect(page.locator(".worker-card")).to_have_count(0)
+
+                open_add_worker()
+                expect(worker_type).to_have_value("ai")
+                worker_type.press("Escape")
+                expect(dialog).to_be_hidden()
+                expect(viewport).to_be_focused()
+
+                open_add_worker()
+                worker_type.select_option("shell")
+                expect(start_from).to_have_value("")
+                start_from.select_option("tag-router")
+                add_button.click()
+                expect(dialog).to_be_hidden()
+                config = page.locator(".modal.modal-wide")
+                expect(config.get_by_role("textbox", name="Name", exact=True)).to_have_value("Tag router")
+                expect(config.get_by_placeholder("python3 scripts/check_ticket.py")).to_have_value(
+                    "python3 -c 'import json,sys; t=json.load(sys.stdin); "
+                    "sys.exit(0 if \"bug\" in t.get(\"tags\", []) else 78)'"
                 )
-                assert notif_clip <= 1, f"Notification label is truncated by {notif_clip}px"
 
                 browser.close()
         finally:

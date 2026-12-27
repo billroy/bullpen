@@ -224,7 +224,8 @@ Add Worker library before you create the Shell worker:
    create` to spawn a new ticket whose description is a random 1..10.
 9. **Ticket-to-file archiver** — append the ticket body to a workspace log.
 
-Pick one from the Add Worker modal's **Shell** tab to create a prefilled worker.
+In **Add Worker**, set **Worker type** to **Shell**, choose an example under
+**Start from**, and click **Add** to create a prefilled worker.
 You can then adjust the generated command, delivery mode, disposition defaults,
 and `max_retries` in the config modal.
 
