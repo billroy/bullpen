@@ -2997,6 +2997,10 @@ body.worker-singleton-dragging * {
   border-color: transparent;
 }
 
+.worker-card.worker-card--small.selected {
+  border-radius: 999px;
+}
+
 .worker-card--small .worker-card-header {
   flex: 1;
   padding: 4px 10px;

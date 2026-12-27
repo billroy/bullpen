@@ -410,6 +410,13 @@ def test_compact_worker_cards_have_pill_shaped_ends():
     assert "border-radius: 999px;" in compact_header
 
 
+def test_compact_worker_selection_matches_pill_radius():
+    css = _read("static/style.css")
+    selected_compact_card = css.split(".worker-card.worker-card--small.selected {", 1)[1].split("}", 1)[0]
+
+    assert "border-radius: 999px;" in selected_compact_card
+
+
 def test_left_pane_worker_roster_matches_compact_worker_pills():
     css = _read("static/style.css")
     roster_item = css.split(".roster-item {", 1)[1].split("}", 1)[0]
