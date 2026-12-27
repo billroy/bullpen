@@ -228,6 +228,7 @@ const BullpenTab = {
                class="grid-slot empty-slot worker-grid-ghost-cell"
                :class="{
                  selected: isSelected(ghostCell),
+                 'worker-grid-ghost-cell--small': layoutMode === 'small',
                  'drag-over': isDragOverGhost(ghostCell),
                  'menu-open': emptyMenuOpenFor(ghostCell),
                }"

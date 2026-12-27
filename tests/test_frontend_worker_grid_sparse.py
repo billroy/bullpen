@@ -411,10 +411,14 @@ def test_compact_worker_cards_have_pill_shaped_ends():
 
 
 def test_compact_worker_selection_matches_pill_radius():
+    tab = _read("static/components/BullpenTab.js")
     css = _read("static/style.css")
     selected_compact_card = css.split(".worker-card.worker-card--small.selected {", 1)[1].split("}", 1)[0]
+    selected_compact_ghost = css.split(".worker-grid-ghost-cell--small.selected {", 1)[1].split("}", 1)[0]
 
+    assert "'worker-grid-ghost-cell--small': layoutMode === 'small'" in tab
     assert "border-radius: 999px;" in selected_compact_card
+    assert "border-radius: 999px;" in selected_compact_ghost
 
 
 def test_left_pane_worker_roster_matches_compact_worker_pills():

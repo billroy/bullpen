@@ -3001,6 +3001,10 @@ body.worker-singleton-dragging * {
   border-radius: 999px;
 }
 
+.worker-grid-ghost-cell--small.selected {
+  border-radius: 999px;
+}
+
 .worker-card--small .worker-card-header {
   flex: 1;
   padding: 4px 10px;
