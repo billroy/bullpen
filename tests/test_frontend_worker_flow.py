@@ -12,11 +12,19 @@ from server.init import DEFAULT_CONFIG, init_workspace
 from server.persistence import write_json
 
 
-def test_worker_flow_resolves_sparse_routes_and_avoids_card_interiors():
+def _check_node(script):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
-    script = r"""
+    result = subprocess.run(
+        [node, "-e", script], cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_worker_flow_resolves_sparse_routes_and_avoids_card_interiors():
+    _check_node(r"""
 const assert = require('node:assert/strict');
 global.window = global;
 require('./static/gridGeometry.js');
@@ -99,12 +107,54 @@ assert.deepEqual(queueDrawing.labels.map(label => [label.key, label.x, label.y])
 ]);
 assert.match(queueDrawing.paths.find(edge => edge.key === '0-input').arrow, /L70 23L/);
 assert.match(queueDrawing.paths.find(edge => edge.key === '0-output').arrow, /L70 59L/);
-"""
-    result = subprocess.run(
-        [node, "-e", script], cwd=Path(__file__).resolve().parents[1],
-        capture_output=True, text=True, timeout=15,
-    )
-    assert result.returncode == 0, result.stderr
+""")
+
+
+def test_worker_flow_separates_fan_in_colors_lanes_and_ports():
+    _check_node(r"""
+const assert = require('node:assert/strict');
+global.window = global;
+require('./static/gridGeometry.js');
+require('./static/workerFlow.js');
+
+// Each of these sparse slots starts at the same palette entry. The sources
+// fan in from both above and below a compact destination in the next column.
+const items = Array.from({ length: 6 }, (_, row) => ({
+  slotIndex: row * 24,
+  coord: { col: 0, row },
+  worker: { name: `Source ${row}`, disposition: 'worker:Complete' },
+}));
+items.push({ slotIndex: 144, coord: { col: 1, row: 3 }, worker: { name: 'Complete', disposition: 'done' } });
+const nodes = WorkerFlow.resolve(items, [{ key: 'done', label: 'Done' }]);
+const rects = new Map(items.map(({ slotIndex, coord: { col, row } }) => [slotIndex, {
+  left: col * 244 + 1, right: col * 244 + 219, top: row * 76 + 23, bottom: row * 76 + 53,
+}]));
+const geometry = { rects, viewport: { width: 600, height: 520 }, gap: 24,
+  guides: { x: [-12, 232, 476], y: [0, 76, 152, 228, 304, 380, 456] } };
+const incoming = selectedSlot => WorkerFlow.draw(nodes, { ...geometry, selectedSlot }).paths.filter(path => path.target === 144);
+const paths = incoming(144);
+assert.equal(paths.length, 6);
+assert.equal(new Set(paths.map(path => path.color)).size, 6);
+assert.deepEqual(incoming(48).map(path => path.color).sort(), paths.map(path => path.color).sort());
+
+const lanes = [];
+const ports = [];
+for (const path of paths) {
+  assert.equal(path.kind, 'worker');
+  const points = [...path.d.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map(match => match.slice(1).map(Number));
+  assert.equal(points.length, 4);
+  assert.equal(points[1][0], points[2][0]);
+  assert.equal(points[3][0], rects.get(144).left);
+  lanes.push(points[1][0]);
+  ports.push(points[3][1]);
+}
+lanes.sort((a, b) => a - b);
+ports.sort((a, b) => a - b);
+for (let i = 1; i < lanes.length; i++) {
+  assert.ok(lanes[i] - lanes[i - 1] >= 3);
+  assert.ok(ports[i] - ports[i - 1] >= 4);
+}
+""")
 
 
 def test_worker_flow_previews_moves_and_resizes(tmp_path):

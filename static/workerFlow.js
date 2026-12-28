@@ -6,6 +6,7 @@
   const CLEARANCE = 3;
   const FAN_OUT = 4;
   const EXPANDED_FAN_OUT = 12;
+  const PALETTE_SIZE = 12;
 
   function normalizeName(name) {
     // Fold characters individually so final sigma, sharp S, and ligatures
@@ -113,17 +114,43 @@
           : { kind: 'output', label: key || 'Ticket column', issue: 'Output does not name a configured column or route' });
       }
     }
+    assignColors(nodes);
     return nodes;
   }
 
-  function port(rect, side, lane = 0) {
+  function assignColors(nodes) {
+    const colorsByEndpoint = new Map();
+    const order = Array.from(nodes.values()).sort((a, b) => a.slot - b.slot);
+    for (const node of order) {
+      if (!node.routes.length) continue;
+      const endpoints = new Set([node.slot]);
+      for (const route of node.routes) {
+        for (const target of route.targets || []) endpoints.add(target);
+      }
+      const counts = new Array(PALETTE_SIZE).fill(0);
+      for (const slot of endpoints) {
+        if (!colorsByEndpoint.has(slot)) colorsByEndpoint.set(slot, new Array(PALETTE_SIZE).fill(0));
+        const used = colorsByEndpoint.get(slot);
+        for (let i = 0; i < PALETTE_SIZE; i++) counts[i] += used[i];
+      }
+      const preferred = node.slot % PALETTE_SIZE;
+      node.color = preferred;
+      for (let offset = 1; offset < PALETTE_SIZE && counts[node.color]; offset++) {
+        const candidate = (preferred + offset) % PALETTE_SIZE;
+        if (counts[candidate] < counts[node.color]) node.color = candidate;
+      }
+      for (const slot of endpoints) colorsByEndpoint.get(slot)[node.color]++;
+    }
+  }
+
+  function port(rect, side, lane = 0, inset = 7) {
     const { left, right, top, bottom } = rect;
     if (side === 'left' || side === 'right') {
       const x = side === 'left' ? left : right;
-      const y = Math.max(top + 7, Math.min(bottom - 7, (top + bottom) / 2 + lane));
+      const y = Math.max(top + inset, Math.min(bottom - inset, (top + bottom) / 2 + lane));
       return [x, y];
     }
-    const x = Math.max(left + 7, Math.min(right - 7, (left + right) / 2 + lane));
+    const x = Math.max(left + inset, Math.min(right - inset, (left + right) / 2 + lane));
     return [x, side === 'up' ? top : bottom];
   }
 
@@ -180,14 +207,62 @@
     return best;
   }
 
-  function arrowPath(points, reverse = false) {
+  function sharedGutterPaths(links, obstacles) {
+    const groups = new Map();
+    for (const link of links) {
+      if (!link.sourceVisible || !link.targetVisible) continue;
+      // Sources in the next column or row can share this destination's gutter.
+      const side = link.direction ? OPPOSITE[link.direction] : Math.abs(link.dc) === 1
+        ? (link.dc > 0 ? 'left' : 'right')
+        : Math.abs(link.dr) === 1 ? (link.dr > 0 ? 'up' : 'down') : null;
+      if (!side) continue;
+      const key = `${link.targetSlot}-${side}`;
+      if (!groups.has(key)) groups.set(key, { side, links: [] });
+      groups.get(key).links.push(link);
+    }
+
+    const paths = new Map();
+    for (const { side, links: incoming } of groups.values()) {
+      if (incoming.length < 2) continue;
+      const axis = side === 'left' || side === 'right' ? 0 : 1;
+      const along = 1 - axis;
+      const target = incoming[0].to;
+      const center = port(target, side);
+      const targetSpan = axis === 0 ? target.bottom - target.top : target.right - target.left;
+      const last = incoming.length - 1;
+      const portStep = Math.min(7, (targetSpan - 8) / last);
+      const arrival = incoming.map(link => ({ link, start: port(link.from, OPPOSITE[side]) }));
+      arrival.sort((a, b) => a.start[along] - b.start[along] || a.link.slot - b.link.slot);
+      const entries = arrival.map((edge, i) => ({ ...edge, end: port(target, side, (i - last / 2) * portStep, 4) }));
+      // Give the outermost sources the lanes nearest the destination so their
+      // longer runs need fewer crossings at the source cards.
+      entries.sort((a, b) => Math.abs(a.start[along] - center[along]) - Math.abs(b.start[along] - center[along]));
+      const sign = side === 'left' || side === 'up' ? 1 : -1;
+      const span = Math.min(...entries.map(({ start }) => sign * (center[axis] - start[axis])));
+      if (span <= 8) continue;
+      const laneStep = (span - 8) / last;
+      const wing = Math.max(1, Math.min(3.5, (portStep - 1) / 2));
+      entries.forEach(({ link, start, end }, i) => {
+        const lane = center[axis] - sign * (span - 4 - i * laneStep);
+        const turnFrom = start.slice();
+        const turnTo = end.slice();
+        turnFrom[axis] = lane;
+        turnTo[axis] = lane;
+        const points = [start, turnFrom, turnTo, end];
+        if (clearPath(points, obstacles, link.from, link.to)) paths.set(link.key, { points, wing });
+      });
+    }
+    return paths;
+  }
+
+  function arrowPath(points, reverse = false, wingWidth = 3.5) {
     const order = reverse ? points.slice().reverse() : points;
     const [x, y] = order.at(-1);
     const [px, py] = order.at(-2);
     const dx = Math.sign(x - px);
     const dy = Math.sign(y - py);
     const depth = Math.min(7, Math.abs(x - px) + Math.abs(y - py));
-    const wing = sign => `${x - depth * dx + 3.5 * dy * sign} ${y - depth * dy - 3.5 * dx * sign}`;
+    const wing = sign => `${x - depth * dx + wingWidth * dy * sign} ${y - depth * dy - wingWidth * dx * sign}`;
     return `M${wing(1)}L${x} ${y}L${wing(-1)}`;
   }
 
@@ -198,20 +273,20 @@
   function draw(nodes, { rects, viewport, guides, gap, selectedSlot }) {
     const paths = [];
     const labels = [];
+    const links = [];
     const stubs = [];
     const segments = [];
     const boxes = Array.from(rects.values());
     const visible = rect => rect && rect.right > 0 && rect.left < viewport.width && rect.bottom > 0 && rect.top < viewport.height;
     const reservedLabels = boxes.slice();
-    const paletteSize = 8;
     const edgeBudget = 320;
     const edgeLane = (from, to) => {
       const low = Math.min(from, to);
       const high = Math.max(from, to);
       return (from <= to ? -1 : 1) * (4 + (low * 3 + high) % 5);
     };
-    const addPath = (key, source, target, kind, points, reverse = false) => {
-      paths.push({ key, source, target, kind, d: pathData(points), arrow: arrowPath(points, reverse) });
+    const addPath = (key, source, target, kind, points, reverse = false, wing) => {
+      paths.push({ key, source, target, kind, d: pathData(points), arrow: arrowPath(points, reverse, wing) });
       for (let i = 1; i < points.length; i++) {
         const [ax, ay] = points[i - 1];
         const [bx, by] = points[i];
@@ -270,7 +345,6 @@
           label: route.issue ? `! ${route.label}` : route.label, reverse: input, fixedSide: input ? 'up' : 'down' });
       }
     }
-    const workerPathLimit = paths.length + edgeBudget;
     for (const node of order) {
       const { slot } = node;
       const from = rects.get(slot);
@@ -288,42 +362,47 @@
         }
 
         for (const targetSlot of targets) {
-          if (paths.length >= workerPathLimit) break;
+          if (links.length >= edgeBudget) break;
           const to = rects.get(targetSlot);
           const targetVisible = visible(to);
           if (!sourceVisible && !targetVisible) continue;
           const target = nodes.get(targetSlot);
           const key = `${slot}-${targetSlot}`;
-          const lane = edgeLane(slot, targetSlot);
           const dc = target.coord.col - node.coord.col;
           const dr = target.coord.row - node.coord.row;
           const adjacent = Math.abs(dc) + Math.abs(dr) === 1;
           const direction = route.direction || (adjacent && route.kind === 'random'
             ? SIDES.find(side => DIRECTIONS[side][0] === dc && DIRECTIONS[side][1] === dr) : null);
-          if (sourceVisible && targetVisible) {
-            const points = workerPath(from, to, direction, lane, gap, guides, reservedLabels) ||
-              (direction && workerPath(from, to, null, lane, gap, guides, reservedLabels));
-            if (points) {
-              addPath(key, slot, targetSlot, route.kind, points);
-              continue;
-            }
-          }
-          const horizontal = dc < 0 ? 'left' : 'right';
-          const vertical = dr < 0 ? 'up' : 'down';
-          const sides = Math.abs(dc) >= Math.abs(dr) ? [horizontal, vertical] : [vertical, horizontal];
-          const local = sourceVisible ? from : to;
-          const otherNode = sourceVisible ? target : node;
-          stubs.push({ key, slot, target: targetSlot, from: local, kind: route.kind === 'random' ? 'random' : 'continuation',
-            label: `… ${GridGeometry.coordToCellRef(otherNode.coord)} ${otherNode.name}`, reverse: !sourceVisible, lane,
-            preferred: sourceVisible ? sides : sides.map(side => OPPOSITE[side]) });
+          links.push({ key, slot, targetSlot, kind: route.kind, from, to, sourceVisible, targetVisible, dc, dr, direction });
         }
       }
     }
 
+    const fanIn = sharedGutterPaths(links, reservedLabels);
+    for (const link of links) {
+      const { key, slot, targetSlot, kind, from, to, sourceVisible, targetVisible, dc, dr, direction } = link;
+      const lane = edgeLane(slot, targetSlot);
+      if (sourceVisible && targetVisible) {
+        const planned = fanIn.get(key);
+        const points = planned?.points || workerPath(from, to, direction, lane, gap, guides, reservedLabels) ||
+          (direction && workerPath(from, to, null, lane, gap, guides, reservedLabels));
+        if (points) {
+          addPath(key, slot, targetSlot, kind, points, false, planned?.wing);
+          continue;
+        }
+      }
+      const horizontal = dc < 0 ? 'left' : 'right';
+      const vertical = dr < 0 ? 'up' : 'down';
+      const sides = Math.abs(dc) >= Math.abs(dr) ? [horizontal, vertical] : [vertical, horizontal];
+      const other = nodes.get(sourceVisible ? targetSlot : slot);
+      stubs.push({ key, slot, target: targetSlot, from: sourceVisible ? from : to, kind: kind === 'random' ? 'random' : 'continuation',
+        label: `… ${GridGeometry.coordToCellRef(other.coord)} ${other.name}`, reverse: !sourceVisible, lane,
+        preferred: sourceVisible ? sides : sides.map(side => OPPOSITE[side]) });
+    }
     for (const terminal of stubs) stub(terminal);
 
     for (const graphic of [...paths, ...labels]) {
-      graphic.color = graphic.source % paletteSize;
+      graphic.color = nodes.get(graphic.source).color;
       graphic.active = selectedSlot != null && (graphic.source === selectedSlot || graphic.target === selectedSlot);
     }
     paths.sort((a, b) => Number(a.active) - Number(b.active));
