@@ -33,7 +33,7 @@ Use the server’s effective defaults, including the normal `review` default. An
 
 ### Ticket column queues
 
-Ticket-column inputs are centered above their worker cards, and outputs are centered below. Use a queue icon and the ticket column’s display name, keyed by the column’s status key. Arrows point from input queues to cards and from cards to output queues. The same column name can appear beside multiple cards. Put full labels in the connection details if space requires truncating them on the grid.
+Ticket-column inputs are centered above their worker cards, and outputs are centered below. Use a queue icon and the ticket column’s display name, keyed by the column’s status key. The pill outline and its arrow use the color set in Manage Columns. Arrows point from input queues to cards and from cards to output queues. The same column name can appear beside multiple cards. Put full labels in the connection details if space requires truncating them on the grid.
 
 For example, if Intake outputs to `review` and two Reviewer workers watch it, Intake points to a **Review** output endpoint and each Reviewer receives an arrow from a **Review** input endpoint. The details explain that eligible watchers compete for tickets in that shared column. A single ticket can be claimed by one watcher. An arrow from a producer directly to each watcher would imply a direct handoff and skip the queue.
 

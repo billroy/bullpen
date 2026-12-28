@@ -51,7 +51,7 @@
     const byName = new Map();
     const byCoord = new Map();
     const eligible = [];
-    const columnLabels = new Map(columns.map(column => [column.key, column.label || column.key]));
+    const columnsByKey = new Map(columns.map(({ key, label, color }) => [key, { label: label || key, columnColor: color || undefined }]));
     const ordered = items.slice().sort((a, b) => (a.routeOrder ?? a.slotIndex) - (b.routeOrder ?? b.slotIndex));
     for (const { worker, coord, slotIndex } of ordered) {
       const type = workerType(worker);
@@ -68,10 +68,11 @@
       byName.get(normalized).push(node);
       if (node.accepts) eligible.push(node);
       if (node.accepts && worker.activation === 'on_queue') {
-        const column = worker.watch_column;
-        node.routes.push(columnLabels.has(column)
-          ? { kind: 'input', label: columnLabels.get(column) }
-          : { kind: 'input', label: column || 'Ticket column', issue: column ? 'Watched column is missing' : 'Choose a watched column' });
+        const key = worker.watch_column;
+        const column = columnsByKey.get(key);
+        node.routes.push(column
+          ? { kind: 'input', ...column }
+          : { kind: 'input', label: key || 'Ticket column', issue: key ? 'Watched column is missing' : 'Choose a watched column' });
       }
     }
 
@@ -109,8 +110,9 @@
         node.routes.push({ kind: 'random', label, targets, issue: targets.length ? '' : 'No eligible worker in the pool' });
       } else {
         const key = output.trim();
-        node.routes.push(columnLabels.has(key)
-          ? { kind: 'output', label: columnLabels.get(key) }
+        const column = columnsByKey.get(key);
+        node.routes.push(column
+          ? { kind: 'output', ...column }
           : { kind: 'output', label: key || 'Ticket column', issue: 'Output does not name a configured column or route' });
       }
     }
@@ -285,8 +287,8 @@
       const high = Math.max(from, to);
       return (from <= to ? -1 : 1) * (4 + (low * 3 + high) % 5);
     };
-    const addPath = (key, source, target, kind, points, reverse = false, wing) => {
-      paths.push({ key, source, target, kind, d: pathData(points), arrow: arrowPath(points, reverse, wing) });
+    const addPath = (key, source, target, kind, points, { reverse = false, wing, columnColor } = {}) => {
+      paths.push({ key, source, target, kind, columnColor, d: pathData(points), arrow: arrowPath(points, reverse, wing) });
       for (let i = 1; i < points.length; i++) {
         const [ax, ay] = points[i - 1];
         const [bx, by] = points[i];
@@ -295,7 +297,7 @@
     };
     const truncate = (label, n) => label.length > n ? `${label.slice(0, Math.max(1, n - 1))}…` : label;
 
-    function stub({ key, from, slot, target = null, kind, label, reverse = false, lane = 0, preferred = [], fixedSide = null }) {
+    function stub({ key, from, slot, target = null, kind, label, columnColor, reverse = false, lane = 0, preferred = [], fixedSide = null }) {
       const sides = fixedSide ? [fixedSide] : [...new Set([...preferred, 'down', 'up', 'right', 'left'])];
       const distance = fixedSide ? 13 : gap / 2;
       for (const short of [false, true]) {
@@ -315,8 +317,8 @@
           if (reservedLabels.some(overlaps) || segments.some(overlaps)) continue;
           if (!clearPath(points, reservedLabels, from, null)) continue;
           reservedLabels.push(rect);
-          addPath(key, slot, target, kind, points, reverse);
-          labels.push({ key, source: slot, target, kind, x, y, width, text, queue: queue && !short });
+          addPath(key, slot, target, kind, points, { reverse, columnColor });
+          labels.push({ key, source: slot, target, kind, columnColor, x, y, width, text, queue: queue && !short });
           return;
         }
       }
@@ -326,7 +328,7 @@
         const end = offset(start, side, 9);
         if (end[0] < 0 || end[0] > viewport.width || end[1] < 0 || end[1] > viewport.height) continue;
         if (!clearPath([start, end], reservedLabels, from, null)) continue;
-        addPath(key, slot, target, kind, [start, end], reverse);
+        addPath(key, slot, target, kind, [start, end], { reverse, columnColor });
         return;
       }
     }
@@ -342,7 +344,8 @@
         if (route.kind !== 'input' && route.kind !== 'output') continue;
         const input = route.kind === 'input';
         stub({ key: `${node.slot}-${route.kind}`, slot: node.slot, from, kind: route.issue ? 'warning' : route.kind,
-          label: route.issue ? `! ${route.label}` : route.label, reverse: input, fixedSide: input ? 'up' : 'down' });
+          label: route.issue ? `! ${route.label}` : route.label, columnColor: route.columnColor,
+          reverse: input, fixedSide: input ? 'up' : 'down' });
       }
     }
     for (const node of order) {
@@ -387,7 +390,7 @@
         const points = planned?.points || workerPath(from, to, direction, lane, gap, guides, reservedLabels) ||
           (direction && workerPath(from, to, null, lane, gap, guides, reservedLabels));
         if (points) {
-          addPath(key, slot, targetSlot, kind, points, false, planned?.wing);
+          addPath(key, slot, targetSlot, kind, points, { wing: planned?.wing });
           continue;
         }
       }

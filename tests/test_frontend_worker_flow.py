@@ -93,7 +93,9 @@ assert.equal(drawing.paths.filter(edge => edge.source === 3 && edge.target != nu
 const queueItems = [item(0, 0, 0, 'Producer', 'review'), item(1, 0, 1, 'Reviewer', 'done')];
 queueItems[0].worker = { ...queueItems[0].worker, activation: 'on_queue', watch_column: 'inbox' };
 queueItems[1].worker = { ...queueItems[1].worker, activation: 'on_queue', watch_column: 'review' };
-const queues = WorkerFlow.resolve(queueItems, [...columns, { key: 'inbox', label: 'Inbox' }, { key: 'review', label: 'Review' }]);
+const queues = WorkerFlow.resolve(queueItems, [...columns,
+  { key: 'inbox', label: 'Inbox', color: '#6b7280' }, { key: 'review', label: 'Review', color: '#cb2fa5' },
+]);
 const queueDrawing = WorkerFlow.draw(queues, {
   rects: new Map([
     [0, { left: 1, right: 139, top: 23, bottom: 53 }],
@@ -107,6 +109,10 @@ assert.deepEqual(queueDrawing.labels.map(label => [label.key, label.x, label.y])
 ]);
 assert.match(queueDrawing.paths.find(edge => edge.key === '0-input').arrow, /L70 23L/);
 assert.match(queueDrawing.paths.find(edge => edge.key === '0-output').arrow, /L70 59L/);
+for (const graphics of [queueDrawing.labels, queueDrawing.paths]) {
+  const colors = Object.fromEntries(graphics.map(graphic => [graphic.key, graphic.columnColor]));
+  assert.deepEqual(colors, { '0-input': '#6b7280', '0-output': '#cb2fa5', '1-input': '#cb2fa5', '1-output': undefined });
+}
 """)
 
 
@@ -231,6 +237,23 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                     assert output_box["y"] + output_box["height"] < queue_input.bounding_box()["y"]
 
                 assert_centered_queue_labels()
+
+                expect(queue_input).to_have_css("stroke", "rgb(245, 158, 11)")
+                expect(queue_output).to_have_css("stroke", "rgb(245, 158, 11)")
+                expect(inbox).to_have_css("stroke", "rgb(107, 114, 128)")
+                handoff_color = path.evaluate("line => getComputedStyle(line).stroke")
+                command = page.locator(".toolbar-quick-create-input")
+                command.fill(">manage columns")
+                command.press("Enter")
+                columns_dialog = page.locator(".column-manager-modal")
+                expect(columns_dialog.get_by_role("heading", name="Manage Columns")).to_be_visible()
+                columns_dialog.locator('input[type="color"][title="#F59E0B"]').fill("#cb2fa5")
+                columns_dialog.get_by_role("button", name="Save", exact=True).click()
+                expect(queue_input).to_have_css("stroke", "rgb(203, 47, 165)")
+                expect(queue_output).to_have_css("stroke", "rgb(203, 47, 165)")
+                expect(page.locator('.worker-flow-path.worker-flow-input[data-source-slot="2"] .worker-flow-arrow')).to_have_css("stroke", "rgb(203, 47, 165)")
+                expect(page.locator('.worker-flow-path.worker-flow-output[data-source-slot="1"] .worker-flow-arrow')).to_have_css("stroke", "rgb(203, 47, 165)")
+                expect(path).to_have_css("stroke", handoff_color)
 
                 original_path = path.get_attribute("d")
                 row_handle = page.locator(".worker-grid-row-resize").first.bounding_box()

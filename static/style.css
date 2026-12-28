@@ -3036,7 +3036,7 @@ body.worker-singleton-dragging * {
 
 .worker-flow-path,
 .worker-flow-label {
-  --flow-stroke: color-mix(in srgb, var(--flow-source) var(--flow-color-weight), var(--text-primary));
+  --flow-stroke: var(--flow-column-color, color-mix(in srgb, var(--flow-source) var(--flow-color-weight), var(--text-primary)));
 }
 
 .worker-flow-path path {

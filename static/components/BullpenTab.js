@@ -182,12 +182,14 @@ const BullpenTab = {
           <svg v-if="flowMode" class="worker-flow-layer" aria-hidden="true" focusable="false">
             <g v-for="path in flowDrawing.paths" :key="path.key" class="worker-flow-path"
                :class="['worker-flow-' + path.kind, 'worker-flow-color-' + path.color, { 'is-active': path.active }]"
+               :style="{ '--flow-column-color': path.columnColor }"
                :data-source-slot="path.source" :data-target-slot="path.target">
               <path class="worker-flow-line" :d="path.d" />
               <path class="worker-flow-arrow" :d="path.arrow" />
             </g>
             <g v-for="label in flowDrawing.labels" :key="label.key" class="worker-flow-label"
                :class="['worker-flow-' + label.kind, 'worker-flow-color-' + label.color, { 'is-active': label.active }]"
+               :style="{ '--flow-column-color': label.columnColor }"
                :transform="'translate(' + label.x + ' ' + label.y + ')'">
               <rect :x="-label.width / 2" y="-8" :width="label.width" height="16" rx="4" />
               <text text-anchor="middle" dominant-baseline="central"><tspan v-if="label.queue">▤ </tspan>{{ label.text }}</text>
@@ -627,7 +629,7 @@ const BullpenTab = {
       const columns = this.config?.columns || [];
       const signature = JSON.stringify([
         this.flowItems.map(({ slotIndex, coord, routeOrder, worker }) => [slotIndex, coord.col, coord.row, routeOrder, worker.name, worker.type, worker.activation, worker.watch_column, worker.disposition]),
-        columns.map(column => [column.key, column.label]),
+        columns.map(column => [column.key, column.label, column.color]),
       ]);
       if (this._flowTopology?.signature !== signature) {
         this._flowTopology = { signature, nodes: WorkerFlow.resolve(this.flowItems, columns) };
