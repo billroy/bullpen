@@ -57,7 +57,7 @@ const WorkerCard = {
       <template v-for="dir in ['up','down','left','right']" :key="'handle-' + dir">
         <div v-if="(flowMode || !usesSpreadsheetStyle) && canConnect(dir)"
              class="connect-handle"
-             :class="['connect-handle-' + dir, { 'connect-handle-active': flowMode || hoveredHandle === dir, 'flow-output-handle': flowMode }]"
+             :class="['connect-handle-' + dir, { 'connect-handle-active': hoveredHandle === dir, 'flow-output-handle': flowMode }]"
              draggable="true"
              @dragstart.stop="onHandleDragStart(dir, $event)"
              @dragend.stop="onHandleDragEnd"
@@ -1324,7 +1324,9 @@ const WorkerCard = {
       const y = e.clientY - rect.top;
       const threshold = 24;
       const downHandleZone = this.canConnect('down') && Math.abs(x - (rect.width / 2)) <= 18;
-      if (this.showsVerticalResizeControl && y >= rect.height - threshold && !downHandleZone) {
+      const outputHandleZone = this.flowMode && this.canConnect('right') &&
+        x >= rect.width - threshold && Math.abs(y - rect.height / 2) <= 12;
+      if (this.showsVerticalResizeControl && y >= rect.height - threshold && !downHandleZone && !outputHandleZone) {
         this.verticalResizeX = Math.max(21, Math.min(rect.width - 21, x));
         this.hoveredVerticalResize = true;
         this.hoveredHandle = null;
@@ -1491,6 +1493,7 @@ const WorkerCard = {
     },
     onHandleDragEnd() {
       window._bullpenConnectDrag = null;
+      if (this.flowMode) this.hoveredHandle = null;
     },
     connectionDropDisposition(payload) {
       if (!Number.isInteger(payload?.source) || payload.source === this.slotIndex) return null;

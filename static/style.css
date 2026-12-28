@@ -3350,6 +3350,12 @@ body.worker-singleton-dragging * {
   border-radius: 0 12px 12px 0;
 }
 
+/* Keep the pressed handle hittable as the pointer leaves the hover zone. */
+.connect-handle.flow-output-handle:active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .worker-card-header {
   padding: 8px 10px;
   display: flex;

@@ -36,7 +36,8 @@ def test_worker_card_bottom_hover_prefers_vertical_resize_outside_pass_down_zone
     assert "this.updateCardHoverState(e);" in text
     assert "onPointerMove(e)" in text
     assert "const downHandleZone = this.canConnect('down') && Math.abs(x - (rect.width / 2)) <= 18;" in text
-    assert "if (this.showsVerticalResizeControl && y >= rect.height - threshold && !downHandleZone) {" in text
+    assert "const outputHandleZone = this.flowMode && this.canConnect('right')" in text
+    assert "if (this.showsVerticalResizeControl && y >= rect.height - threshold && !downHandleZone && !outputHandleZone) {" in text
     assert "this.hoveredVerticalResize = true;" in text
     assert "this.hoveredHandle = null;" in text
     assert "if (!this.showsVerticalResizeControl || e.button !== 0) return;" in text

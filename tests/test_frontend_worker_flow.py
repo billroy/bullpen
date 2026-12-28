@@ -120,7 +120,7 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
         {"name": "Reviewer", "col": 1, "row": 0, "disposition": "review"},
         {"name": "Dispatcher", "col": 1, "row": 1, "disposition": "pass:random", "activation": "on_queue", "watch_column": "review"},
         {"name": "Luis", "col": 2, "row": 0, "disposition": "worker: Reviewer"},
-        {"name": "Isolated", "col": 3, "row": 3, "disposition": "done"},
+        {"name": "Isolated", "col": 3, "row": 3, "disposition": "done", "paused": True},
         {"name": "Value", "col": 0, "row": 4, "type": "value", "value": "sample"},
     ]})
     write_json(os.path.join(bullpen, "config.json"), {
@@ -157,6 +157,7 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                 toggle.press("Space")
                 expect(toggle).to_have_attribute("aria-pressed", "true")
                 expect(path).to_have_count(1)
+                expect(page.locator(".flow-output-handle.connect-handle-active")).to_have_count(0)
                 assert reviewer.bounding_box()["x"] == pytest.approx(normal["x"] + 24)
                 assert reviewer.bounding_box()["width"] == pytest.approx(normal["width"])
                 expect(page.locator(".worker-flow-label text", has_text=re.compile("▤\\s*Review$"))).to_have_count(2)
@@ -243,16 +244,40 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                 origin = isolated.get_attribute("aria-label")
                 handle = isolated.locator(".connect-handle-right")
                 expect(handle).to_have_attribute("title", "Drag output to another worker")
+
+                def reveal_output_handle():
+                    box = isolated.bounding_box()
+                    isolated.hover(position={"x": box["width"] - 6, "y": box["height"] / 2})
+                    expect(isolated.locator(".connect-handle-active")).to_have_count(1)
+
+                expect(handle).to_have_css("opacity", "0")
+                expect(handle).to_have_css("pointer-events", "none")
+                reveal_output_handle()
+                expect(page.locator(".flow-output-handle.connect-handle-active")).to_have_count(1)
+                isolated.hover(position={"x": 40, "y": 45})
+                expect(handle).to_have_css("opacity", "0")
+                reveal_output_handle()
                 handle.drag_to(isolated, target_position={"x": 40, "y": 45})
                 expect(page.locator('.worker-flow-path[data-source-slot="4"][data-target-slot="4"]')).to_have_count(0)
+                reveal_output_handle()
                 handle.drag_to(value, target_position={"x": 40, "y": 45})
                 expect(page.locator('.worker-flow-path[data-source-slot="4"][data-target-slot="5"]')).to_have_count(0)
                 expect(page.locator('.worker-flow-path.worker-flow-output[data-source-slot="4"]')).to_have_count(1)
 
+                reveal_output_handle()
                 handle.drag_to(luis, target_position={"x": 40, "y": 45})
                 link = page.locator('.worker-flow-path[data-source-slot="4"][data-target-slot="3"]')
                 expect(link).to_have_count(1)
                 expect(isolated).to_have_attribute("aria-label", origin)
+                expect(page.locator(".flow-output-handle.connect-handle-active")).to_have_count(0)
+
+                page.get_by_role("button", name="Small Rows").click()
+                expect(isolated).to_have_class(re.compile("worker-card--small"))
+                isolated.click(position={"x": 45, "y": 15})
+                expect(isolated).to_have_class(re.compile(r"\bselected\b"))
+                expect(isolated.locator(".card-height-resize-handle")).to_have_count(1)
+                reveal_output_handle()
+                expect(page.locator(".flow-output-handle.connect-handle-active")).to_have_count(1)
 
                 page.reload(wait_until="domcontentloaded")
                 if not toggle.is_visible():
