@@ -51,6 +51,7 @@ const BullpenTab = {
   HEADER_HEIGHT: 24,
   MINIMAP_HEADER_PX: 30,
   FLOW_GUTTER: 24,
+  FLOW_ROW_GUTTER: 44,
   props: ['layout', 'config', 'tasks', 'taskById', 'workspace', 'workspaceId', 'multipleWorkspaces', 'minimapCollapsed'],
   emits: ['add-worker', 'configure-worker', 'select-task', 'open-focus', 'transfer-worker', 'set-minimap-collapsed'],
   components: {
@@ -511,6 +512,7 @@ const BullpenTab = {
     gridConfig() { return this.config?.grid || {}; },
     flowMode() { return this.flowWorkspaces.includes(this.workspaceId || '__default__'); },
     flowGutter() { return this.flowMode ? this.$options.FLOW_GUTTER : 0; },
+    flowRowGutter() { return this.flowMode ? this.$options.FLOW_ROW_GUTTER : 0; },
     legacyCols() {
       const n = Number(this.gridConfig.cols);
       return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4;
@@ -554,7 +556,7 @@ const BullpenTab = {
       return this.normalizeRowHeights(this.gridConfig.rowHeights);
     },
     cardSize() {
-      return { width: this.columnPitch, height: this.rowHeight + this.flowGutter };
+      return { width: this.columnPitch, height: this.rowHeight + this.flowRowGutter };
     },
     columnPitch() { return this.columnWidth + this.flowGutter; },
     rowAxis() {
@@ -563,8 +565,8 @@ const BullpenTab = {
       if (resize?.mode === 'single') rows.add(String(resize.row));
       for (const row of Object.keys(resize?.startRowHeights || {})) rows.add(row);
       const overrides = {};
-      for (const row of rows) overrides[row] = this.rowHeightForRow(row) + this.flowGutter;
-      return GridGeometry.sparseAxis(this.rowHeight + this.flowGutter, overrides);
+      for (const row of rows) overrides[row] = this.rowHeightForRow(row) + this.flowRowGutter;
+      return GridGeometry.sparseAxis(this.rowHeight + this.flowRowGutter, overrides);
     },
     workerItems() {
       const slots = this.layout?.slots || [];
@@ -672,10 +674,9 @@ const BullpenTab = {
         const top = parseFloat(box.top);
         rects.set(item.slotIndex, { left, top, right: left + parseFloat(box.width), bottom: top + parseFloat(box.height) });
       }
-      const halfGap = this.flowGutter / 2;
       const guides = {
-        x: this.visibleColumns.map(column => column.x - halfGap),
-        y: this.visibleRows.map(row => row.y - halfGap),
+        x: this.visibleColumns.map(column => column.x - this.flowGutter / 2),
+        y: this.visibleRows.map(row => row.y - this.flowRowGutter / 2),
       };
       const nodes = this.flowNodes;
       const selectedSlot = this.flowSelectedSlot;
@@ -1091,7 +1092,8 @@ const BullpenTab = {
       return Number.isFinite(override) ? this.clampRowHeight(override) : this.rowHeight;
     },
     rowPixelTop(row) {
-      return this.rowAxis.start(Math.trunc(Number(row) || 0)) - this.rowAxis.toPixel(this.viewportOrigin.row);
+      // Center each card in its track so row zero also has a top gutter.
+      return this.rowAxis.start(Math.trunc(Number(row) || 0)) - this.rowAxis.toPixel(this.viewportOrigin.row) + this.flowRowGutter / 2;
     },
     rowLogicalAtPixel(y, origin = this.viewportOrigin.row) {
       return this.rowAxis.toLogical(this.rowAxis.toPixel(origin) + y);
@@ -1106,7 +1108,7 @@ const BullpenTab = {
       };
     },
     rowSpanHeight(startRow, endRow) {
-      return this.rowOffsetBetween(startRow, endRow + 1) - this.flowGutter;
+      return this.rowOffsetBetween(startRow, endRow + 1) - this.flowRowGutter;
     },
     rowOffsetBetween(startRow, targetRow) {
       return this.rowAxis.start(targetRow) - this.rowAxis.start(startRow);
@@ -2500,9 +2502,8 @@ const BullpenTab = {
       const offsetX = Number(offset?.x) || 0;
       const offsetY = Number(offset?.y) || 0;
       const rect = this.dragViewportRect || this.$refs.viewport.getBoundingClientRect();
-      const halfGap = this.flowGutter / 2;
-      const x = e.clientX - rect.left - this.headerWidth - offsetX + halfGap;
-      const y = e.clientY - rect.top - this.headerHeight - offsetY + halfGap;
+      const x = e.clientX - rect.left - this.headerWidth - offsetX + this.flowGutter / 2;
+      const y = e.clientY - rect.top - this.headerHeight - offsetY;
       if (this.flowMode && (e.clientX < rect.left + this.headerWidth || e.clientX >= rect.right ||
           e.clientY < rect.top + this.headerHeight || e.clientY >= rect.bottom)) return null;
       return {

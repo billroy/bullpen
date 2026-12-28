@@ -11,7 +11,7 @@ The view represents the workspace’s configured ticket routes. Ticket-specific 
 ## Interaction
 
 - Add a keyboard-operable **Show connections** toggle beside the existing Workers toolbar controls, with a visible pressed state and `aria-pressed`. Default to off. Proposed preference scope is the current workspace in this browser, including across tab changes and reloads.
-- Keep the same grid coordinates, selected worker, and logical viewport origin when switching modes. Flow mode adds horizontal and vertical gutters around the same cards. Start with a 24 px gutter between tracks on both axes and tune it against fixtures with compact rows and parallel routes.
+- Keep the same grid coordinates, selected worker, and logical viewport origin when switching modes. Flow mode adds 24 px column gutters and 44 px row gutters around the same cards. The row gutter fits both queue labels between vertically adjacent cards.
 - Replace the compact pass arrow badges with the connection layer while flow mode is on. Every ticket worker has an output handle on its right edge, even when it has no neighbors. Drag the handle onto another ticket worker with a unique name to replace the source’s output with a named handoff. In the standard grid, the handles still set directional passes to adjacent workers.
 - Give the selected worker’s incoming and outgoing paths emphasis. Show a compact **Connections** disclosure for that worker with source or destination name, cell or ticket-column label, route type, candidate count when applicable, and any unresolved configuration. Worker entries can use existing go-to behavior to reveal a destination outside the viewport.
 - Use the text details as the keyboard and screen-reader equivalent of the graphic. The SVG should be hidden from assistive technology and should let pointer and drop events reach the grid. Use arrowheads, stroke styles, endpoint labels, and selection emphasis alongside color.
@@ -33,7 +33,7 @@ Use the server’s effective defaults, including the normal `review` default. An
 
 ### Ticket column queues
 
-Proposed first release uses labeled endpoints in the gutter beside each connected worker. Use a queue icon and the ticket column’s display name, keyed by the column’s status key. Distinguish input and output by arrow direction. The same column name can appear beside multiple cards. Put full labels in the connection details if space requires truncating them on the grid.
+Ticket-column inputs are centered above their worker cards, and outputs are centered below. Use a queue icon and the ticket column’s display name, keyed by the column’s status key. Arrows point from input queues to cards and from cards to output queues. The same column name can appear beside multiple cards. Put full labels in the connection details if space requires truncating them on the grid.
 
 For example, if Intake outputs to `review` and two Reviewer workers watch it, Intake points to a **Review** output endpoint and each Reviewer receives an arrow from a **Review** input endpoint. The details explain that eligible watchers compete for tickets in that shared column. A single ticket can be claimed by one watcher. An arrow from a producer directly to each watcher would imply a direct handoff and skip the queue.
 
@@ -95,7 +95,7 @@ Resolve configured relationships independently of pixel layout. Rebuild route ca
 | Connect workers across occupied cells, in both directions, or in a loop | Each arrow points to its destination. Lines stay outside card interiors and connections that share a gutter remain distinguishable. |
 | Preview a singleton move, an occupied-cell swap, or a group move | Connectors update during the gesture. Stationary neighbors show changed positional links, named links resolve correctly, and all moved nodes use the proposed coordinates. Cancel, invalid drop, server rejection, or workspace switch clears the preview. A successful move settles on the authoritative graph. |
 | Resize a mix of compact and tall rows, resize all rows, or change column width | Ports, lanes, headers, and drop targets stay aligned throughout the gesture and after the saved update, including from a fractional viewport origin. |
-| Inspect two watchers of one ticket column or an output to that column | Labels and arrows show one shared ticket column with separate producer and claim relationships. A rename updates labels. A removed column yields a warning when its key remains referenced. |
+| Inspect two watchers of one ticket column or an output to that column | Inputs are centered above their cards and outputs below. Vertically adjacent cards have room for both labels. Labels and arrows show one shared ticket column with separate producer and claim relationships. A rename updates labels. A removed column yields a warning when its key remains referenced. |
 | Inspect random routes with zero, one, four, and many candidates | The details show every eligible candidate, and the canvas uses the agreed fan-out rule. Styling and copy indicate alternatives. Busy or paused status changes alone leave the configured pool intact. |
 | Pan through a sparse workspace or resize a dense graph | Offscreen presentation distinguishes clipped valid paths from broken routes. Pointer movement, card controls, and keyboard navigation continue to work through the connection layer. |
 | Use keyboard navigation and switch themes | The toggle and details are reachable and readable. Arrowheads, line styles, and text provide route information alongside color. |
@@ -106,7 +106,7 @@ Test geometry and routing with focused fixtures and use browser tests for the to
 
 | Decision | Proposed starting point |
 | --- | --- |
-| Where should ticket-column inputs and outputs live? | Repeat labeled endpoints beside the affected workers. Consider one shared node per column or a docked queue rail if tracing a producer through a queue to its watchers matters more than minimizing long paths. Decide whether queue counts or live claim eligibility belong in this view. |
+| Where should ticket-column inputs and outputs live? | Repeat labeled endpoints above and below the affected workers. Consider one shared node per column or a docked queue rail if tracing a producer through a queue to its watchers matters more than minimizing long paths. Decide whether queue counts or live claim eligibility belong in this view. |
 | How much random fan-out should be visible? | Show all cardinal alternatives and all named-pool alternatives up to four. Above that, show a count by default, limited expanded paths for the selected source, and a complete list in details. Review the cutoffs with a crowded workspace. |
 | What should happen when gutters fill? | Separate lanes first, then prioritize selected routes and use labeled stubs for paths that cannot fit. Decide whether wider gutters, an adjustable density setting, or an isolate-selected control is worth adding. |
 | How should offscreen continuations behave? | Start with a short directional continuation and a go-to action in the connection details. Review whether persistent viewport-edge labels would earn their space during panning. |

@@ -81,6 +81,24 @@ for (let i = 1; i < coords.length; i++) {
 }
 assert.ok(drawing.labels.some(label => label.source === 3 && label.text.includes('6 candidates')));
 assert.equal(drawing.paths.filter(edge => edge.source === 3 && edge.target != null).length, 1);
+
+const queueItems = [item(0, 0, 0, 'Producer', 'review'), item(1, 0, 1, 'Reviewer', 'done')];
+queueItems[0].worker = { ...queueItems[0].worker, activation: 'on_queue', watch_column: 'inbox' };
+queueItems[1].worker = { ...queueItems[1].worker, activation: 'on_queue', watch_column: 'review' };
+const queues = WorkerFlow.resolve(queueItems, [...columns, { key: 'inbox', label: 'Inbox' }, { key: 'review', label: 'Review' }]);
+const queueDrawing = WorkerFlow.draw(queues, {
+  rects: new Map([
+    [0, { left: 1, right: 139, top: 23, bottom: 53 }],
+    [1, { left: 1, right: 139, top: 99, bottom: 129 }],
+  ]),
+  viewport: { width: 164, height: 160 }, gap: 24, selectedSlot: 0,
+  guides: { x: [0, 152], y: [0, 76, 152] },
+});
+assert.deepEqual(queueDrawing.labels.map(label => [label.key, label.x, label.y]), [
+  ['0-input', 70, 10], ['0-output', 70, 66], ['1-input', 70, 86], ['1-output', 70, 142],
+]);
+assert.match(queueDrawing.paths.find(edge => edge.key === '0-input').arrow, /L70 23L/);
+assert.match(queueDrawing.paths.find(edge => edge.key === '0-output').arrow, /L70 59L/);
 """
     result = subprocess.run(
         [node, "-e", script], cwd=Path(__file__).resolve().parents[1],
@@ -144,6 +162,25 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                 expect(page.locator(".worker-flow-label text", has_text=re.compile("▤\\s*Review$"))).to_have_count(2)
                 expect(page.locator('.worker-flow-path.worker-flow-random[data-source-slot="2"][data-target-slot="1"]')).to_have_count(1)
 
+                dispatcher = cards.filter(has=page.locator(".worker-card-name", has_text="Dispatcher"))
+                inbox = page.locator(".worker-flow-label.worker-flow-input", has_text="Inbox").locator("rect")
+                queue_input = page.locator(".worker-flow-label.worker-flow-input", has_text="Review").locator("rect")
+                queue_output = page.locator(".worker-flow-label.worker-flow-output", has_text="Review").locator("rect")
+
+                def assert_centered_queue_labels():
+                    for label, card, above in [(inbox, intake, True), (queue_input, dispatcher, True), (queue_output, reviewer, False)]:
+                        label_box = label.bounding_box()
+                        card_box = card.bounding_box()
+                        assert label_box["x"] + label_box["width"] / 2 == pytest.approx(card_box["x"] + card_box["width"] / 2)
+                        if above:
+                            assert label_box["y"] + label_box["height"] < card_box["y"]
+                        else:
+                            assert label_box["y"] > card_box["y"] + card_box["height"]
+                    output_box = queue_output.bounding_box()
+                    assert output_box["y"] + output_box["height"] < queue_input.bounding_box()["y"]
+
+                assert_centered_queue_labels()
+
                 original_path = path.get_attribute("d")
                 row_handle = page.locator(".worker-grid-row-resize").first.bounding_box()
                 page.mouse.move(row_handle["x"] + 8, row_handle["y"] + 4)
@@ -159,6 +196,7 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                 page.mouse.move(col_handle["x"] + 45, col_handle["y"] + 8, steps=4)
                 expect(path).not_to_have_attribute("d", taller_path)
                 page.mouse.up()
+                assert_centered_queue_labels()
 
                 # A shift-drag onto B1 previews the swap before pointerup.
                 a = intake.bounding_box()

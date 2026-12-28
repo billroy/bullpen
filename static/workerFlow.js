@@ -220,14 +220,13 @@
     };
     const truncate = (label, n) => label.length > n ? `${label.slice(0, Math.max(1, n - 1))}…` : label;
 
-    function stub({ key, from, slot, target = null, kind, label, reverse = false, lane = 0, preferred = [] }) {
-      // Stack chips along the top or bottom gutter first. The whole label is
-      // available in Connections even if the grid has room only for a glyph.
-      const sides = [...new Set([...preferred, 'down', 'up', 'right', 'left'])];
+    function stub({ key, from, slot, target = null, kind, label, reverse = false, lane = 0, preferred = [], fixedSide = null }) {
+      const sides = fixedSide ? [fixedSide] : [...new Set([...preferred, 'down', 'up', 'right', 'left'])];
+      const distance = fixedSide ? 13 : gap / 2;
       for (const short of [false, true]) {
         for (const side of sides) {
           const start = port(from, side, lane);
-          const anchor = offset(start, side, gap / 2);
+          const anchor = offset(start, side, distance);
           const queue = kind === 'input' || kind === 'output';
           const glyph = queue ? '▤' : kind === 'warning' ? '!' : kind === 'random' ? '?' : '…';
           const text = short ? glyph : truncate(label, 20);
@@ -239,7 +238,7 @@
           if (rect.left < 0 || rect.right > viewport.width || rect.top < 0 || rect.bottom > viewport.height) continue;
           const overlaps = box => rect.left < box.right + 2 && rect.right > box.left - 2 && rect.top < box.bottom + 2 && rect.bottom > box.top - 2;
           if (reservedLabels.some(overlaps) || segments.some(overlaps)) continue;
-          if (!clearPath(points, boxes, from, null)) continue;
+          if (!clearPath(points, reservedLabels, from, null)) continue;
           reservedLabels.push(rect);
           addPath(key, slot, target, kind, points, reverse);
           labels.push({ key, source: slot, target, kind, x, y, width, text, queue: queue && !short });
@@ -251,7 +250,7 @@
         const start = port(from, side, lane);
         const end = offset(start, side, 9);
         if (end[0] < 0 || end[0] > viewport.width || end[1] < 0 || end[1] > viewport.height) continue;
-        if (!clearPath([start, end], boxes, from, null)) continue;
+        if (!clearPath([start, end], reservedLabels, from, null)) continue;
         addPath(key, slot, target, kind, [start, end], reverse);
         return;
       }
@@ -259,11 +258,25 @@
 
     const order = Array.from(nodes.values());
     order.sort((a, b) => Number(b.slot === selectedSlot) - Number(a.slot === selectedSlot));
+    // Give queue labels first use of the space directly above and below cards.
+    // Worker-to-worker paths can use another port when that space is occupied.
+    for (const node of order) {
+      const from = rects.get(node.slot);
+      if (!visible(from)) continue;
+      for (const route of node.routes) {
+        if (route.kind !== 'input' && route.kind !== 'output') continue;
+        const input = route.kind === 'input';
+        stub({ key: `${node.slot}-${route.kind}`, slot: node.slot, from, kind: route.issue ? 'warning' : route.kind,
+          label: route.issue ? `! ${route.label}` : route.label, reverse: input, fixedSide: input ? 'up' : 'down' });
+      }
+    }
+    const workerPathLimit = paths.length + edgeBudget;
     for (const node of order) {
       const { slot } = node;
       const from = rects.get(slot);
       const sourceVisible = visible(from);
       for (const route of node.routes) {
+        if (route.kind === 'input' || route.kind === 'output') continue;
         let targets = route.targets || [];
         if (route.kind === 'random' && targets.length > FAN_OUT) {
           if (sourceVisible) stubs.push({ key: `${slot}-pool`, slot, from, kind: 'random', label: `? ${targets.length} candidates`, lane: -32 });
@@ -272,13 +285,10 @@
         }
         if (sourceVisible && route.issue) {
           stubs.push({ key: `${slot}-${route.kind}-issue`, slot, from, kind: 'warning', label: `! ${route.label}`, lane: 36, preferred: ['up'] });
-        } else if (sourceVisible && (route.kind === 'input' || route.kind === 'output')) {
-          const reverse = route.kind === 'input';
-          stubs.push({ key: `${slot}-${route.kind}`, slot, from, kind: route.kind, label: route.label, reverse, lane: reverse ? -42 : 42 });
         }
 
         for (const targetSlot of targets) {
-          if (paths.length >= edgeBudget) break;
+          if (paths.length >= workerPathLimit) break;
           const to = rects.get(targetSlot);
           const targetVisible = visible(to);
           if (!sourceVisible && !targetVisible) continue;
@@ -291,8 +301,8 @@
           const direction = route.direction || (adjacent && route.kind === 'random'
             ? SIDES.find(side => DIRECTIONS[side][0] === dc && DIRECTIONS[side][1] === dr) : null);
           if (sourceVisible && targetVisible) {
-            const points = workerPath(from, to, direction, lane, gap, guides, boxes) ||
-              (direction && workerPath(from, to, null, lane, gap, guides, boxes));
+            const points = workerPath(from, to, direction, lane, gap, guides, reservedLabels) ||
+              (direction && workerPath(from, to, null, lane, gap, guides, reservedLabels));
             if (points) {
               addPath(key, slot, targetSlot, route.kind, points);
               continue;
