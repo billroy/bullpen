@@ -22,11 +22,14 @@ def test_marker_worker_create_flow_and_modal_fields_exist():
     tab = _read("static/components/BullpenTab.js")
     modal = _read("static/components/WorkerConfigModal.js")
 
-    assert "libraryMode === 'marker'" in tab
-    assert "@click=\"addMarkerWorker()\"" in tab
-    assert "type: 'marker'," in tab
-    assert "note: ''" in tab
-    assert "Eval</span>" not in tab
+    assert "{ id: 'marker', label: 'Marker'," in tab
+    assert "{ id: 'eval'," not in tab
+    assert 'v-model="libraryMode"' in tab
+    assert '@submit.prevent="addSelectedWorker"' in tab
+    assert "case 'marker': return this.addMarkerWorker();" in tab
+    marker_create = tab.split("addMarkerWorker() {", 1)[1].split("\n    },", 1)[0]
+    assert "type: 'marker'," in marker_create
+    assert "note: ''" in marker_create
 
     assert "isMarker()" in modal
     assert "<span v-if=\"isMarker\" class=\"worker-type-badge\">Marker</span>" in modal
