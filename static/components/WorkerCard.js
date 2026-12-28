@@ -26,7 +26,7 @@ const WorkerCard = {
   components: {
     FormulaHelpCard: typeof FormulaHelpCard === 'undefined' ? {} : FormulaHelpCard,
   },
-  props: ['worker', 'slotIndex', 'tasks', 'taskById', 'outputLines', 'multipleWorkspaces', 'neighborSlots', 'allWorkers', 'menuContext', 'layoutMode', 'cardHeight', 'isSelected', 'useCompactPill', 'multipleSelectionActive', 'isVerticalResizing', 'workspaceId', 'requestOutputCatchup', 'buildWorkerDragPayload', 'buildWorkerDragImage', 'canDropWorkerAtSlot', 'dropWorkerOnSlot', 'updateSingletonWorkerDrag', 'endSingletonWorkerDrag', 'cancelSingletonWorkerDrag'],
+  props: ['worker', 'slotIndex', 'tasks', 'taskById', 'outputLines', 'multipleWorkspaces', 'neighborSlots', 'allWorkers', 'flowMode', 'menuContext', 'layoutMode', 'cardHeight', 'isSelected', 'useCompactPill', 'multipleSelectionActive', 'isVerticalResizing', 'workspaceId', 'requestOutputCatchup', 'buildWorkerDragPayload', 'buildWorkerDragImage', 'canDropWorkerAtSlot', 'dropWorkerOnSlot', 'updateSingletonWorkerDrag', 'endSingletonWorkerDrag', 'cancelSingletonWorkerDrag'],
   emits: ['configure', 'select-task', 'open-focus', 'transfer', 'copy-worker', 'delete-worker', 'worker-scope-action', 'menu-opened', 'menu-closed', 'vertical-resize-start', 'value-edit-ended'],
   template: `
     <div class="worker-card" :class="{ 'drag-over': dragOver, 'connect-target': connectTarget, 'worker-card--small': effectiveLayoutMode === 'small', 'worker-card--spreadsheet': usesSpreadsheetStyle, 'worker-card--spreadsheet-stale': usesSpreadsheetStyle && formulaStale, 'is-dragging': isDragging, 'worker-card--disabled-type': isDisabledType }"
@@ -55,14 +55,14 @@ const WorkerCard = {
            aria-label="Drag to expand this card vertically"
            @pointerdown.stop="onVerticalResizeHandleDown"></div>
       <template v-for="dir in ['up','down','left','right']" :key="'handle-' + dir">
-        <div v-if="!usesSpreadsheetStyle && canConnect(dir)"
+        <div v-if="(flowMode || !usesSpreadsheetStyle) && canConnect(dir)"
              class="connect-handle"
-             :class="['connect-handle-' + dir, { 'connect-handle-active': hoveredHandle === dir }]"
+             :class="['connect-handle-' + dir, { 'connect-handle-active': flowMode || hoveredHandle === dir, 'flow-output-handle': flowMode }]"
              draggable="true"
              @dragstart.stop="onHandleDragStart(dir, $event)"
              @dragend.stop="onHandleDragEnd"
-             :title="'Drag to pass output ' + dir"
-             :aria-label="'Drag to pass output ' + dir">
+             :title="connectHandleLabel(dir)"
+             :aria-label="connectHandleLabel(dir)">
           <span class="connect-handle-arrow" aria-hidden="true">{{ connectHandleArrow(dir) }}</span>
         </div>
       </template>
@@ -1299,8 +1299,12 @@ const WorkerCard = {
       }).format(new Date(time));
     },
     canConnect(dir) {
+      if (this.flowMode) return dir === 'right' && WorkerFlow.acceptsTickets(this.worker);
       if (this.isValue) return false;
       return !!(this.neighborSlots && this.neighborSlots[dir] != null);
+    },
+    connectHandleLabel(dir) {
+      return this.flowMode ? 'Drag output to another worker' : 'Drag to pass output ' + dir;
     },
     connectHandleArrow(dir) {
       return {
@@ -1475,10 +1479,10 @@ const WorkerCard = {
         e.preventDefault();
         return;
       }
-      const payload = { source: this.slotIndex, direction: dir, target: this.neighborSlots[dir] };
-      // Custom MIME type stores the full payload; a global mirror lets dragover
-      // handlers know the intended target without having to read dataTransfer
-      // (which is restricted to drop events in most browsers).
+      const payload = this.flowMode
+        ? { kind: 'named', source: this.slotIndex, sourceName: this.worker.name, workspaceId: this.workspaceId }
+        : { source: this.slotIndex, direction: dir, target: this.neighborSlots[dir] };
+      // Dragover cannot read the payload from dataTransfer in most browsers.
       try {
         e.dataTransfer.setData('application/x-worker-connect', JSON.stringify(payload));
       } catch (_err) { /* ignore */ }
@@ -1488,19 +1492,33 @@ const WorkerCard = {
     onHandleDragEnd() {
       window._bullpenConnectDrag = null;
     },
+    connectionDropDisposition(payload) {
+      if (!Number.isInteger(payload?.source) || payload.source === this.slotIndex) return null;
+      if (payload.kind === 'named') {
+        if (!this.flowMode || payload.workspaceId !== this.workspaceId) return null;
+        const source = this.allWorkers?.[payload.source];
+        if (!WorkerFlow.acceptsTickets(source) || source.name !== payload.sourceName) return null;
+        return WorkerFlow.namedDispositionForSlot(this.allWorkers, this.slotIndex);
+      }
+      if (!this.flowMode && payload.target === this.slotIndex && ['up', 'down', 'left', 'right'].includes(payload.direction)) {
+        return 'pass:' + payload.direction;
+      }
+      return null;
+    },
     onDragOver(e) {
       const types = e.dataTransfer.types;
       const isTaskDrag = types.includes(window.BULLPEN_TASK_DND_MIME) || (window.BULLPEN_TASK_DRAG_ACTIVE && types.includes('text/plain'));
       this.hoveredVerticalResize = false;
       if (types.includes('application/x-worker-connect')) {
         const drag = window._bullpenConnectDrag;
-        if (drag && drag.target === this.slotIndex) {
+        if (this.connectionDropDisposition(drag)) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'link';
           this.connectTarget = true;
         } else {
           // Do not call preventDefault — cursor shows "no drop" on non-targets.
           e.dataTransfer.dropEffect = 'none';
+          this.connectTarget = false;
         }
         return;
       }
@@ -1542,12 +1560,13 @@ const WorkerCard = {
       this.dragOver = false;
       this.connectTarget = false;
       const connectData = e.dataTransfer.getData('application/x-worker-connect');
-      if (connectData) {
+      if (connectData || e.dataTransfer.types?.includes('application/x-worker-connect')) {
         e.stopPropagation();
         try {
           const payload = JSON.parse(connectData);
-          if (payload && payload.target === this.slotIndex) {
-            this.$root.saveWorkerConfig({ slot: payload.source, fields: { disposition: 'pass:' + payload.direction } });
+          const disposition = this.connectionDropDisposition(payload);
+          if (disposition) {
+            this.$root.saveWorkerConfig({ slot: payload.source, fields: { disposition } });
           }
         } catch (_err) { /* ignore malformed payload */ }
         window._bullpenConnectDrag = null;

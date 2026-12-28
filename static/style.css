@@ -3345,6 +3345,11 @@ body.worker-singleton-dragging * {
   border-radius: 12px 0 0 12px;
 }
 
+.connect-handle.flow-output-handle {
+  right: -11px;
+  border-radius: 0 12px 12px 0;
+}
+
 .worker-card-header {
   padding: 8px 10px;
   display: flex;

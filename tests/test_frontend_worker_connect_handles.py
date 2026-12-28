@@ -27,12 +27,13 @@ def test_worker_card_accepts_neighbor_slots_prop():
     assert "canConnect(dir)" in text
     assert "passConnectsToNeighbor" in text
     assert "if (this.isValue) return false;" in text
+    assert "if (this.flowMode) return dir === 'right' && WorkerFlow.acceptsTickets(this.worker);" in text
 
 
-def test_worker_card_renders_drag_handles_only_for_existing_neighbors():
+def test_worker_card_renders_directional_handles_and_enables_compact_cards_in_flow_mode():
     text = _read("static/components/WorkerCard.js")
     assert "v-for=\"dir in ['up','down','left','right']\"" in text
-    assert "v-if=\"!usesSpreadsheetStyle && canConnect(dir)\"" in text
+    assert "v-if=\"(flowMode || !usesSpreadsheetStyle) && canConnect(dir)\"" in text
     assert "class=\"connect-handle\"" in text
     assert "@dragstart.stop=\"onHandleDragStart(dir, $event)\"" in text
     assert "@dragend.stop=\"onHandleDragEnd\"" in text
@@ -52,9 +53,9 @@ def test_worker_card_handle_dragstart_sets_connect_mime_and_target():
 
 def test_worker_card_onDragOver_highlights_only_intended_target():
     text = _read("static/components/WorkerCard.js")
-    # Only preventDefault on the intended neighbor slot so non-targets show
-    # a "no-drop" cursor.
-    assert "drag.target === this.slotIndex" in text
+    assert "if (this.connectionDropDisposition(drag))" in text
+    assert "!this.flowMode && payload.target === this.slotIndex" in text
+    assert "WorkerFlow.namedDispositionForSlot(this.allWorkers, this.slotIndex)" in text
     assert "this.connectTarget = true" in text
     assert "dropEffect = 'none'" in text
 

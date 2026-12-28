@@ -46,6 +46,11 @@ assert.deepEqual(nodes.get(3).routes[0].targets, [0, 2, 4, 5, 6, 7]);
 assert.match(nodes.get(4).routes[0].issue, /cannot accept/);
 assert.deepEqual(nodes.get(7).routes[0].targets, [2]);
 
+const workers = items.map(({ worker }) => worker);
+assert.equal(WorkerFlow.namedDispositionForSlot(workers, 2), 'worker:Straße');
+assert.equal(WorkerFlow.namedDispositionForSlot(workers, 1), null);
+assert.equal(WorkerFlow.namedDispositionForSlot([...workers, { name: ' STRASSE ' }], 2), null);
+
 const projection = WorkerFlow.project(items, [
   { slot: 1, resultSlot: 2, to_coord: { col: 2, row: 0 } },
   { slot: 2, resultSlot: 1, to_coord: { col: 1, row: 0 } },
@@ -97,6 +102,8 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
         {"name": "Reviewer", "col": 1, "row": 0, "disposition": "review"},
         {"name": "Dispatcher", "col": 1, "row": 1, "disposition": "pass:random", "activation": "on_queue", "watch_column": "review"},
         {"name": "Luis", "col": 2, "row": 0, "disposition": "worker: Reviewer"},
+        {"name": "Isolated", "col": 3, "row": 3, "disposition": "done"},
+        {"name": "Value", "col": 0, "row": 4, "type": "value", "value": "sample"},
     ]})
     write_json(os.path.join(bullpen, "config.json"), {
         **DEFAULT_CONFIG,
@@ -116,14 +123,14 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                     pytest.skip("Playwright browser launch is unavailable")
                 raise
             with browser:
-                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page = browser.new_page(viewport={"width": 1600, "height": 900})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url, wait_until="domcontentloaded")
                 page.get_by_role("button", name="Workers", exact=True).click()
                 toggle = page.get_by_role("button", name="Show connections")
                 cards = page.locator(".worker-grid-canvas .worker-card")
-                expect(cards).to_have_count(4)
+                expect(cards).to_have_count(6)
                 intake = cards.filter(has=page.locator(".worker-card-name", has_text="Intake"))
                 reviewer = cards.filter(has=page.locator(".worker-card-name", has_text="Reviewer"))
                 path = page.locator('.worker-flow-path[data-source-slot="0"][data-target-slot="1"] .worker-flow-line')
@@ -186,10 +193,34 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                 expect(page.locator(".worker-flow-card-preview")).to_have_count(0)
                 expect(page.locator('.worker-flow-path[data-source-slot="1"][data-target-slot="3"]')).to_have_count(1)
 
+                isolated = cards.filter(has=page.locator(".worker-card-name", has_text="Isolated"))
+                luis = cards.filter(has=page.locator(".worker-card-name", has_text="Luis"))
+                value = cards.filter(has=page.locator(".worker-card-name", has_text="Value"))
+                expect(value.locator(".connect-handle")).to_have_count(0)
+                toggle.click()
+                expect(isolated.locator(".connect-handle")).to_have_count(0)
+                toggle.click()
+                expect(isolated.locator(".connect-handle")).to_have_count(1)
+
+                origin = isolated.get_attribute("aria-label")
+                handle = isolated.locator(".connect-handle-right")
+                expect(handle).to_have_attribute("title", "Drag output to another worker")
+                handle.drag_to(isolated, target_position={"x": 40, "y": 45})
+                expect(page.locator('.worker-flow-path[data-source-slot="4"][data-target-slot="4"]')).to_have_count(0)
+                handle.drag_to(value, target_position={"x": 40, "y": 45})
+                expect(page.locator('.worker-flow-path[data-source-slot="4"][data-target-slot="5"]')).to_have_count(0)
+                expect(page.locator('.worker-flow-path.worker-flow-output[data-source-slot="4"]')).to_have_count(1)
+
+                handle.drag_to(luis, target_position={"x": 40, "y": 45})
+                link = page.locator('.worker-flow-path[data-source-slot="4"][data-target-slot="3"]')
+                expect(link).to_have_count(1)
+                expect(isolated).to_have_attribute("aria-label", origin)
+
                 page.reload(wait_until="domcontentloaded")
                 if not toggle.is_visible():
                     page.get_by_role("button", name="Workers", exact=True).click()
                 expect(toggle).to_have_attribute("aria-pressed", "true")
+                expect(link).to_have_count(1)
                 toggle.click()
                 expect(page.locator(".worker-flow-layer")).to_have_count(0)
                 assert not errors

@@ -207,6 +207,7 @@ const BullpenTab = {
             :multiple-workspaces="multipleWorkspaces"
             :neighbor-slots="neighborSlotsMap[item.slotIndex]"
             :all-workers="layout.slots"
+            :flow-mode="flowMode"
             :layout-mode="layoutMode"
             :card-height="cardHeightForSlot(item.slotIndex)"
             :is-selected="isSelected(item.coord)"

@@ -17,6 +17,26 @@
     }).join('');
   }
 
+  function workerType(worker) {
+    return String(worker.type || 'ai').trim() || 'ai';
+  }
+
+  function acceptsTickets(worker) {
+    return !!worker && TICKET_TYPES.has(workerType(worker));
+  }
+
+  function namedDispositionForSlot(workers, slot) {
+    const worker = workers?.[slot];
+    if (!acceptsTickets(worker)) return null;
+    const name = String(worker.name || '').trim();
+    if (!name) return null;
+    const key = normalizeName(name);
+    // The runtime resolves the first matching name. A dropped link needs to
+    // identify the chosen card even if the slot order later changes.
+    if (workers.some((other, index) => other && index !== slot && normalizeName(other.name) === key)) return null;
+    return `worker:${name}`;
+  }
+
   function project(items, moves) {
     const bySlot = new Map(moves.map(move => [move.slot, move]));
     return items.map(item => {
@@ -33,7 +53,7 @@
     const columnLabels = new Map(columns.map(column => [column.key, column.label || column.key]));
     const ordered = items.slice().sort((a, b) => (a.routeOrder ?? a.slotIndex) - (b.routeOrder ?? b.slotIndex));
     for (const { worker, coord, slotIndex } of ordered) {
-      const type = String(worker.type || 'ai').trim() || 'ai';
+      const type = workerType(worker);
       const name = worker.name || `Worker ${slotIndex + 1}`;
       const node = { slot: slotIndex, coord, name, accepts: TICKET_TYPES.has(type), routes: [] };
       node.output = String(worker.disposition ?? 'review');
@@ -300,5 +320,5 @@
     return { paths, labels };
   }
 
-  window.WorkerFlow = { project, resolve, draw, FAN_OUT };
+  window.WorkerFlow = { acceptsTickets, namedDispositionForSlot, project, resolve, draw, FAN_OUT };
 })();
