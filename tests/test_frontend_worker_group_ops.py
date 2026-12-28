@@ -15,7 +15,7 @@ def _read(rel_path: str) -> str:
 
 def test_app_exposes_group_worker_socket_events():
     text = _read("static/app.js")
-    assert "function moveWorkerGroup(moves)" in text
+    assert "function moveWorkerGroup(moves, onSettled)" in text
     assert "socket.emit('worker:move_group'" in text
     assert "function pasteWorkerGroup(items)" in text
     assert "socket.emit('worker:paste_group'" in text
@@ -43,7 +43,7 @@ def test_bullpen_tab_builds_pass_reachable_groups_for_drag_and_copy():
     assert "buildGroupMovePlan(sourceSlot, destinationCoord," in text
     assert "canDropWorkerAtSlot(sourceSlot, targetSlot, e)" in text
     assert "moveWorkerGroupToCoord(sourceSlot, coord)" in text
-    assert "this.$root.moveWorkerGroup(plan.moves)" in text
+    assert "this.$root.moveWorkerGroup(plan.moves," in text
     assert "Copied worker group (" in text
 
 
@@ -421,8 +421,8 @@ def test_shift_worker_drag_uses_single_card_move_or_swap_semantics():
     assert "endSingletonWorkerDrag(sourceSlot, e)" in text
     assert "cancelSingletonWorkerDrag()" in text
     assert "if (this._isSingletonWorkerDrag()) {" in text
-    assert "this.$root.moveWorker(source, occupied.slotIndex)" in text
-    assert "this.$root.moveWorker(source, coord)" in text
+    assert "this.$root.moveWorker(source, occupied.slotIndex, onMove)" in text
+    assert "this.$root.moveWorker(source, coord, onMove)" in text
     assert ":update-singleton-worker-drag=\"updateSingletonWorkerDrag\"" in text
     assert ":end-singleton-worker-drag=\"endSingletonWorkerDrag\"" in text
     assert ":cancel-singleton-worker-drag=\"cancelSingletonWorkerDrag\"" in text

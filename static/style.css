@@ -2992,6 +2992,127 @@ body.worker-singleton-dragging * {
   transform: translate(-50%, -50%);
 }
 
+.worker-flow-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-secondary));
+  border-color: var(--accent);
+}
+
+.worker-grid-canvas.worker-grid-flow {
+  background-image: none;
+}
+
+.worker-grid-flow .pass-indicator {
+  display: none;
+}
+
+.worker-flow-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  --flow-blue: #4a86e1;
+  --flow-orange: #d17a32;
+  --flow-green: #319866;
+  --flow-violet: #9569d5;
+  --flow-pink: #cd5795;
+  --flow-teal: #1d929d;
+  --flow-gold: #a1842b;
+  --flow-gray: #75879e;
+}
+
+.worker-flow-color-0 { --flow-source: var(--flow-blue); }
+.worker-flow-color-1 { --flow-source: var(--flow-orange); }
+.worker-flow-color-2 { --flow-source: var(--flow-green); }
+.worker-flow-color-3 { --flow-source: var(--flow-violet); }
+.worker-flow-color-4 { --flow-source: var(--flow-pink); }
+.worker-flow-color-5 { --flow-source: var(--flow-teal); }
+.worker-flow-color-6 { --flow-source: var(--flow-gold); }
+.worker-flow-color-7 { --flow-source: var(--flow-gray); }
+
+.worker-flow-path,
+.worker-flow-label {
+  --flow-stroke: color-mix(in srgb, var(--flow-source) 82%, var(--text-primary));
+}
+
+.worker-flow-path path {
+  fill: none;
+  stroke: var(--flow-stroke);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.worker-flow-path.is-active path { stroke-width: 2.8; }
+.worker-flow-random .worker-flow-line { stroke-dasharray: 5 4; }
+.worker-flow-continuation .worker-flow-line { stroke-dasharray: 2 3; }
+.worker-flow-warning { --flow-stroke: var(--status-error, #c85746); }
+
+.worker-flow-label rect {
+  fill: var(--bg-primary);
+  stroke: var(--flow-stroke);
+}
+
+.worker-flow-label.is-active rect { stroke-width: 2; }
+.worker-flow-label text { fill: var(--text-primary); font-size: 10px; }
+
+.worker-flow-card-moving { opacity: 0.38; }
+
+.worker-flow-card-preview {
+  padding: 4px 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worker-flow-details {
+  position: absolute;
+  top: 31px;
+  right: 8px;
+  z-index: 7;
+  max-width: min(320px, calc(100% - 56px));
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+}
+
+.worker-flow-details summary {
+  padding: 5px 9px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.worker-flow-details-body {
+  max-height: min(48vh, 320px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 4px 10px 8px;
+  overflow-wrap: anywhere;
+}
+
+.worker-flow-details-body ul { padding-left: 16px; margin: 3px 0; }
+.worker-flow-details-body li { margin: 3px 0; }
+.worker-flow-details-body p { margin: 3px 0; }
+.worker-flow-detail-issue { color: var(--status-error, #c85746); }
+
+.worker-flow-go-to {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-align: left;
+  cursor: pointer;
+}
+
 .worker-card.worker-card--small {
   background: transparent !important;
   border-color: transparent;

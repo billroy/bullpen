@@ -8,6 +8,14 @@ const ADD_WORKER_TYPES = [
 ];
 
 const WORKER_GRID_VIEWPORT_STORAGE_KEY = 'bullpen.workerGridViewportOrigins';
+const WORKER_GRID_FLOW_STORAGE_KEY = 'bullpen.workerGridFlowWorkspaces';
+
+function loadWorkerGridFlowWorkspaces() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(WORKER_GRID_FLOW_STORAGE_KEY) || '[]');
+    return Array.isArray(saved) ? saved.filter(key => typeof key === 'string') : [];
+  } catch (_err) { return []; }
+}
 
 function normalizeStoredViewportOrigin(value) {
   if (!value || typeof value !== 'object') return null;
@@ -42,6 +50,7 @@ const BullpenTab = {
   HEADER_WIDTH: 40,
   HEADER_HEIGHT: 24,
   MINIMAP_HEADER_PX: 30,
+  FLOW_GUTTER: 24,
   props: ['layout', 'config', 'tasks', 'taskById', 'workspace', 'workspaceId', 'multipleWorkspaces', 'minimapCollapsed'],
   emits: ['add-worker', 'configure-worker', 'select-task', 'open-focus', 'transfer-worker', 'set-minimap-collapsed'],
   components: {
@@ -98,6 +107,10 @@ const BullpenTab = {
       dragViewportRect: null,
       lastDropTargetKey: '',
       workspaceViewportOrigins: loadStoredWorkerGridViewportOrigins(),
+      flowWorkspaces: loadWorkerGridFlowWorkspaces(),
+      flowDragTarget: null,
+      flowPendingMove: null,
+      flowDrawing: { paths: [], labels: [] },
     };
   },
   template: `
@@ -107,6 +120,7 @@ const BullpenTab = {
         <button class="btn btn-sm" @click="jumpHome">Home</button>
         <button class="btn btn-sm" @click="resetRowsSmall" title="Reset all row heights to small">Small Rows</button>
         <button class="btn btn-sm" @click="fitOccupied">Fit</button>
+        <button type="button" class="btn btn-sm worker-flow-toggle" :aria-pressed="flowMode" @click="toggleFlowMode">Show connections</button>
       </Teleport>
 
       <div class="worker-grid-viewport"
@@ -159,16 +173,32 @@ const BullpenTab = {
                  @dblclick.stop="resetRowHeight(r.row, $event)"></div>
           </div>
         </div>
-        <div class="worker-grid-canvas" :style="canvasStyle"
+        <div class="worker-grid-canvas" :class="{ 'worker-grid-flow': flowMode }" :style="canvasStyle"
              @dragover="onCanvasDragOver"
              @dragleave="onCanvasDragLeave"
+             @dragend="cancelSingletonWorkerDrag"
              @drop.prevent="onCanvasDrop">
+          <svg v-if="flowMode" class="worker-flow-layer" aria-hidden="true" focusable="false">
+            <g v-for="path in flowDrawing.paths" :key="path.key" class="worker-flow-path"
+               :class="['worker-flow-' + path.kind, 'worker-flow-color-' + path.color, { 'is-active': path.active }]"
+               :data-source-slot="path.source" :data-target-slot="path.target">
+              <path class="worker-flow-line" :d="path.d" />
+              <path class="worker-flow-arrow" :d="path.arrow" />
+            </g>
+            <g v-for="label in flowDrawing.labels" :key="label.key" class="worker-flow-label"
+               :class="['worker-flow-' + label.kind, 'worker-flow-color-' + label.color, { 'is-active': label.active }]"
+               :transform="'translate(' + label.x + ' ' + label.y + ')'">
+              <rect :x="-label.width / 2" y="-8" :width="label.width" height="16" rx="4" />
+              <text text-anchor="middle" dominant-baseline="central"><tspan v-if="label.queue">▤ </tspan>{{ label.text }}</text>
+            </g>
+          </svg>
+
           <WorkerCard
             v-for="item in visibleWorkers"
             :key="item.slotIndex"
             :ref="el => setWorkerRef(el, item.slotIndex)"
             :style="cardStyle(item)"
-            :class="{ selected: isSelected(item.coord), 'worker-card--expanded': cardHeightForSlot(item.slotIndex) > rowHeightForRow(item.coord.row) }"
+            :class="{ selected: isSelected(item.coord), 'worker-card--expanded': cardHeightForSlot(item.slotIndex) > rowHeightForRow(item.coord.row), 'worker-flow-card-moving': flowMovingSlots.has(item.slotIndex) }"
             :worker="item.worker"
             :slot-index="item.slotIndex"
             :tasks="tasks"
@@ -210,7 +240,7 @@ const BullpenTab = {
             @value-edit-ended="onValueEditEnded(item)"
           />
 
-          <div class="worker-pass-connector-layer" aria-hidden="true">
+          <div v-if="!flowMode" class="worker-pass-connector-layer" aria-hidden="true">
             <span v-for="connector in visiblePassConnectors"
                   :key="'pass-' + connector.slotIndex + '-' + connector.dir"
                   class="worker-pass-connector"
@@ -218,11 +248,12 @@ const BullpenTab = {
                   :style="connector.style">{{ connector.arrow }}</span>
           </div>
 
-          <div v-for="cell in visibleDropTargetOverlays"
+          <div v-for="cell in flowMode ? flowPreviewOverlays : visibleDropTargetOverlays"
                :key="'drop-' + cell.col + '-' + cell.row"
                class="worker-grid-drop-target-overlay"
+               :class="{ 'worker-flow-card-preview': flowMode }"
                :style="cell.style"
-               aria-hidden="true"></div>
+               aria-hidden="true">{{ cell.name }}</div>
 
           <div v-if="ghostCell"
                class="grid-slot empty-slot worker-grid-ghost-cell"
@@ -279,6 +310,27 @@ const BullpenTab = {
             <button class="worker-menu-item" :disabled="!canPasteAt(ghostCell)" @click="pasteWorkerFromMenu(ghostCell)"><i class="menu-item-icon" data-lucide="clipboard" aria-hidden="true"></i><span class="menu-item-label">Paste Worker</span></button>
           </div>
         </div>
+
+        <details v-if="flowMode" class="worker-flow-details" @pointerdown.stop @keydown.stop @wheel.stop>
+          <summary>Connections<span v-if="flowSelectedNode"> · {{ flowSelectedNode.name }}</span></summary>
+          <div class="worker-flow-details-body">
+            <p v-if="!flowSelectedNode">Select a worker to inspect its routes.</p>
+            <p v-else-if="!flowDetails.length">No configured ticket connections.</p>
+            <p v-if="flowSelectedNode?.markerWithoutOutput">Set a Marker output to let it run a ticket.</p>
+            <ul v-if="flowDetails.length">
+              <li v-for="detail in flowDetails" :key="detail.key">
+                <div>{{ detail.heading }}</div>
+                <p v-if="detail.issue" class="worker-flow-detail-issue">{{ detail.issue }}</p>
+                <ul v-if="detail.workers.length">
+                  <li v-for="worker in detail.workers" :key="worker.slot">
+                    <button type="button" class="worker-flow-go-to" @click="goToFlowWorker(worker.slot)">{{ worker.name }} · {{ flowCellLabel(worker.coord) }}</button>
+                    <span v-if="worker.markerWithoutOutput"> · Marker needs an output</span>
+                  </li>
+                </ul>
+              </li>
+            </ul>
+          </div>
+        </details>
 
         <div class="worker-minimap" :class="{ collapsed: minimapCollapsed }" @pointerdown.stop>
           <button
@@ -456,6 +508,8 @@ const BullpenTab = {
       ];
     },
     gridConfig() { return this.config?.grid || {}; },
+    flowMode() { return this.flowWorkspaces.includes(this.workspaceId || '__default__'); },
+    flowGutter() { return this.flowMode ? this.$options.FLOW_GUTTER : 0; },
     legacyCols() {
       const n = Number(this.gridConfig.cols);
       return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4;
@@ -499,7 +553,17 @@ const BullpenTab = {
       return this.normalizeRowHeights(this.gridConfig.rowHeights);
     },
     cardSize() {
-      return { width: this.columnWidth, height: this.rowHeight };
+      return { width: this.columnPitch, height: this.rowHeight + this.flowGutter };
+    },
+    columnPitch() { return this.columnWidth + this.flowGutter; },
+    rowAxis() {
+      const resize = this.rowResize || this.cardVerticalResize;
+      const rows = new Set(Object.keys(this.rowHeightOverrides));
+      if (resize?.mode === 'single') rows.add(String(resize.row));
+      for (const row of Object.keys(resize?.startRowHeights || {})) rows.add(row);
+      const overrides = {};
+      for (const row of rows) overrides[row] = this.rowHeightForRow(row) + this.flowGutter;
+      return GridGeometry.sparseAxis(this.rowHeight + this.flowGutter, overrides);
     },
     workerItems() {
       const slots = this.layout?.slots || [];
@@ -542,9 +606,89 @@ const BullpenTab = {
         item.coord.row >= r.rowStart && item.coord.row <= r.rowEnd
       );
     },
+    flowMoves() {
+      if (!this.flowMode) return [];
+      if (this.flowDragTarget) {
+        const { source, coord, singleton, slots } = this.flowDragTarget;
+        if (singleton) return this.singleFlowMoves(source, coord);
+        return this.buildGroupMovePlan(source, coord, slots)?.moves || [];
+      }
+      return this.flowPendingMove?.moves || [];
+    },
+    flowMovingSlots() { return new Set(this.flowMoves.map(move => move.slot)); },
+    flowItems() {
+      return this.flowMode ? WorkerFlow.project(this.workerItems, this.flowMoves) : [];
+    },
+    flowNodes() {
+      if (!this.flowMode) return null;
+      const columns = this.config?.columns || [];
+      const signature = JSON.stringify([
+        this.flowItems.map(({ slotIndex, coord, routeOrder, worker }) => [slotIndex, coord.col, coord.row, routeOrder, worker.name, worker.type, worker.activation, worker.watch_column, worker.disposition]),
+        columns.map(column => [column.key, column.label]),
+      ]);
+      if (this._flowTopology?.signature !== signature) {
+        this._flowTopology = { signature, nodes: WorkerFlow.resolve(this.flowItems, columns) };
+      }
+      return this._flowTopology.nodes;
+    },
+    flowSelectedSlot() {
+      return this.flowDragTarget?.source ?? this.flowPendingMove?.moves[0]?.slot ?? this.selectedWorkerSlot;
+    },
+    flowSelectedNode() { return this.flowNodes?.get(this.flowSelectedSlot); },
+    flowDetails() {
+      const node = this.flowSelectedNode;
+      if (!node) return [];
+      const outgoing = node.routes.map(route => {
+        const targets = route.targets || [];
+        const direction = route.kind === 'input' ? 'From ticket column' : route.kind === 'output' ? 'To ticket column' : 'Outgoing';
+        const shown = targets.length > WorkerFlow.FAN_OUT
+          ? ` · ${this.flowDrawing.paths.filter(path => path.kind === 'random' && path.source === node.slot && path.target != null).length} drawn`
+          : '';
+        const count = route.kind === 'random' ? ` · ${targets.length} possible destinations${shown}` : '';
+        return { key: route.kind, heading: `${direction} · ${route.label}${count}`, issue: route.issue, workers: targets.map(slot => this.flowNodes.get(slot)) };
+      });
+      for (const source of this.flowNodes.values()) {
+        if (source === node) continue;
+        const incoming = source.routes.find(route => route.targets?.includes(node.slot));
+        if (incoming) outgoing.push({ key: `from-${source.slot}`, heading: `Incoming · ${incoming.label}`, issue: incoming.issue, workers: [source] });
+      }
+      return outgoing;
+    },
+    flowPreviewOverlays() {
+      if (!this.flowMoves.length) return [];
+      const range = this.visibleRange;
+      return this.flowItems.filter(item => this.flowMovingSlots.has(item.slotIndex) && this.coordInRange(item.coord, range))
+        .map(item => ({ ...item.coord, name: item.worker.name, style: this.flowBox(item) }));
+    },
+    flowDrawingInput() {
+      if (!this.flowMode) return null;
+      const range = this.visibleRange;
+      const rects = new Map();
+      for (const item of this.flowItems) {
+        if (!this.coordInRange(item.coord, range) && item.slotIndex !== this.expandedWorkerCardSlot) continue;
+        const box = this.flowBox(item);
+        const left = parseFloat(box.left);
+        const top = parseFloat(box.top);
+        rects.set(item.slotIndex, { left, top, right: left + parseFloat(box.width), bottom: top + parseFloat(box.height) });
+      }
+      const halfGap = this.flowGutter / 2;
+      const guides = {
+        x: this.visibleColumns.map(column => column.x - halfGap),
+        y: this.visibleRows.map(row => row.y - halfGap),
+      };
+      const nodes = this.flowNodes;
+      const selectedSlot = this.flowSelectedSlot;
+      const gap = this.flowGutter;
+      const viewport = this.viewportPx;
+      const signature = JSON.stringify([Array.from(rects), guides, selectedSlot, gap, viewport]);
+      if (this._flowDrawingInput?.signature !== signature || this._flowDrawingInput.input.nodes !== nodes) {
+        this._flowDrawingInput = { signature, input: { nodes, rects, guides, selectedSlot, gap, viewport } };
+      }
+      return this._flowDrawingInput.input;
+    },
     canvasStyle() {
-      const x = -((this.viewportOrigin.col % 1) * this.columnWidth);
-      const y = -((this.viewportOrigin.row % 1) * this.rowHeight);
+      const x = -((this.viewportOrigin.col % 1) * this.columnPitch);
+      const y = this.rowPixelTop(Math.floor(this.viewportOrigin.row));
       return {
         '--worker-col-width': this.columnWidth + 'px',
         '--worker-row-height': this.rowHeight + 'px',
@@ -578,7 +722,7 @@ const BullpenTab = {
         out.push({
           col: c,
           label: this.colLabel(c),
-          x: (c - this.viewportOrigin.col) * this.columnWidth,
+          x: (c - this.viewportOrigin.col) * this.columnPitch,
         });
       }
       return out;
@@ -783,17 +927,18 @@ const BullpenTab = {
     minimapViewportStyle() {
       const b = this.minimapBounds;
       const scale = this.minimapScale;
+      const size = this.minimapVisibleCells;
       return {
         left: ((this.viewportOrigin.col - b.colMin) * scale.x) + 'px',
         top: ((this.viewportOrigin.row - b.rowMin) * scale.y) + 'px',
-        width: Math.max(2, (this.viewportPx.width / this.columnWidth) * scale.x) + 'px',
-        height: Math.max(2, (this.viewportPx.height / this.rowHeight) * scale.y) + 'px',
+        width: Math.max(2, size.cols * scale.x) + 'px',
+        height: Math.max(2, size.rows * scale.y) + 'px',
       };
     },
     minimapVisibleCells() {
       return {
-        cols: this.viewportPx.width / this.columnWidth,
-        rows: this.viewportPx.height / this.rowHeight,
+        cols: this.viewportPx.width / this.columnPitch,
+        rows: this.rowLogicalAtPixel(this.viewportPx.height) - this.viewportOrigin.row,
       };
     },
   },
@@ -817,7 +962,21 @@ const BullpenTab = {
     },
     workspaceId() {
       this.pendingWorkerAdd = null;
+      this._clearDropTarget();
+      this.flowPendingMove = null;
+      clearTimeout(this._flowMoveTimer);
       this.restoreWorkspaceViewportOrigin();
+    },
+    flowDrawingInput: {
+      flush: 'post',
+      handler() {
+        if (this._flowFrame != null) return;
+        this._flowFrame = window.requestAnimationFrame(() => {
+          this._flowFrame = null;
+          const input = this.flowDrawingInput;
+          this.flowDrawing = input ? WorkerFlow.draw(input.nodes, input) : { paths: [], labels: [] };
+        });
+      },
     },
     workspace: {
       handler() {
@@ -834,6 +993,7 @@ const BullpenTab = {
       deep: true,
       handler() {
         this.resolvePendingWorkerAdd();
+        this.reconcileFlowMove();
       },
     },
   },
@@ -851,6 +1011,8 @@ const BullpenTab = {
     this.$nextTick(() => renderLucideIcons(this.$el));
   },
   beforeUnmount() {
+    if (this._flowFrame != null) window.cancelAnimationFrame(this._flowFrame);
+    clearTimeout(this._flowMoveTimer);
     this._resizeObserver?.disconnect();
     this._teardownColumnResizeListeners?.();
     this._teardownRowResizeListeners?.();
@@ -860,6 +1022,29 @@ const BullpenTab = {
     this.pendingWorkerAdd = null;
   },
   methods: {
+    toggleFlowMode() {
+      const key = this.workspaceId || '__default__';
+      this.flowWorkspaces = this.flowMode ? this.flowWorkspaces.filter(value => value !== key) : [...this.flowWorkspaces, key];
+      this.flowDragTarget = null;
+      this.flowPendingMove = null;
+      clearTimeout(this._flowMoveTimer);
+      try { localStorage.setItem(WORKER_GRID_FLOW_STORAGE_KEY, JSON.stringify(this.flowWorkspaces)); } catch (_err) { /* ignore */ }
+    },
+    flowCellLabel(coord) { return GridGeometry.coordToCellRef(coord); },
+    goToFlowWorker(slot) {
+      const item = this.workerItemBySlot[slot];
+      if (!item) return;
+      this.goToCoord(item.coord);
+      this.focusViewport();
+    },
+    coordInRange(coord, range) {
+      return coord.col >= range.colStart && coord.col <= range.colEnd && coord.row >= range.rowStart && coord.row <= range.rowEnd;
+    },
+    flowBox(item) {
+      const p = this.coordPixel(item.coord);
+      const height = Math.min(480, this.rowHeightForRow(item.coord.row) + this.cardExpansionDeltaForSlot(item.slotIndex));
+      return this.insetBoxStyle(p.x, p.y, this.columnWidth, height);
+    },
     clampColumnWidth(value) {
       const n = Number(value);
       const base = Number.isFinite(n) ? n : 220;
@@ -905,58 +1090,25 @@ const BullpenTab = {
       return Number.isFinite(override) ? this.clampRowHeight(override) : this.rowHeight;
     },
     rowPixelTop(row) {
-      const target = Math.max(0, Math.trunc(Number(row) || 0));
-      const origin = Math.max(0, Number(this.viewportOrigin.row) || 0);
-      const originRow = Math.floor(origin);
-      const fraction = origin - originRow;
-      let y = -(fraction * this.rowHeightForRow(originRow));
-      if (target >= originRow) {
-        for (let rr = originRow; rr < target; rr++) y += this.rowHeightForRow(rr);
-      } else {
-        for (let rr = originRow - 1; rr >= target; rr--) y -= this.rowHeightForRow(rr);
-      }
-      return y;
+      return this.rowAxis.start(Math.trunc(Number(row) || 0)) - this.rowAxis.toPixel(this.viewportOrigin.row);
+    },
+    rowLogicalAtPixel(y, origin = this.viewportOrigin.row) {
+      return this.rowAxis.toLogical(this.rowAxis.toPixel(origin) + y);
     },
     rowFromPixel(y) {
-      const targetY = Number(y) || 0;
-      const origin = Math.max(0, Number(this.viewportOrigin.row) || 0);
-      const originRow = Math.floor(origin);
-      const fraction = origin - originRow;
-      let row = originRow;
-      let top = -(fraction * this.rowHeightForRow(row));
-      if (targetY < top) {
-        while (row > 0) {
-          row -= 1;
-          top -= this.rowHeightForRow(row);
-          if (targetY >= top) return row;
-        }
-        return 0;
-      }
-      let guard = 0;
-      while (guard < 1000) {
-        const height = this.rowHeightForRow(row);
-        if (targetY < top + height) return row;
-        top += height;
-        row += 1;
-        guard += 1;
-      }
-      return row;
+      return Math.max(0, Math.floor(this.rowLogicalAtPixel(Number(y) || 0)));
     },
     coordPixel(coord) {
       return {
-        x: (Number(coord.col) - this.viewportOrigin.col) * this.columnWidth,
+        x: (Number(coord.col) - this.viewportOrigin.col) * this.columnPitch,
         y: this.rowPixelTop(coord.row),
       };
     },
     rowSpanHeight(startRow, endRow) {
-      let height = 0;
-      for (let row = startRow; row <= endRow; row++) height += this.rowHeightForRow(row);
-      return height;
+      return this.rowOffsetBetween(startRow, endRow + 1) - this.flowGutter;
     },
     rowOffsetBetween(startRow, targetRow) {
-      let offset = 0;
-      for (let row = startRow; row < targetRow; row++) offset += this.rowHeightForRow(row);
-      return offset;
+      return this.rowAxis.start(targetRow) - this.rowAxis.start(startRow);
     },
     adjustedGlobalRowHeights(resize, finalHeight) {
       const rowHeights = {};
@@ -1003,7 +1155,10 @@ const BullpenTab = {
       return coord && coord.col >= 0 && coord.col <= limit && coord.row >= 0 && coord.row <= limit;
     },
     clampedOrigin(origin) {
-      return GridGeometry.clampOriginToBounds(origin, this.viewportPx, this.cardSize);
+      const clamped = GridGeometry.clampOriginToBounds(origin, this.viewportPx, this.cardSize);
+      const maxRow = this.rowAxis.toLogical(this.rowAxis.start(GridGeometry.DEFAULT_COORD_LIMIT + 1) - this.viewportPx.height);
+      clamped.row = Math.max(0, Math.min(maxRow, Number(origin?.row) || 0));
+      return clamped;
     },
     updateViewportSize() {
       const el = this.$refs.viewport;
@@ -1129,8 +1284,8 @@ const BullpenTab = {
       const dx = e.shiftKey ? e.deltaY : e.deltaX;
       const dy = e.shiftKey ? 0 : e.deltaY;
       this.setOrigin({
-        col: this.viewportOrigin.col + dx / this.columnWidth,
-        row: this.viewportOrigin.row + dy / this.rowHeight,
+        col: this.viewportOrigin.col + dx / this.columnPitch,
+        row: this.rowLogicalAtPixel(dy),
       });
     },
     coordFromEvent(e) {
@@ -1138,7 +1293,7 @@ const BullpenTab = {
       const x = e.clientX - rect.left - this.headerWidth;
       const y = e.clientY - rect.top - this.headerHeight;
       return {
-        col: Math.floor((Number(this.viewportOrigin.col) || 0) + (Number(x) || 0) / this.columnWidth),
+        col: Math.floor((Number(this.viewportOrigin.col) || 0) + (Number(x) || 0) / this.columnPitch),
         row: this.rowFromPixel(y),
       };
     },
@@ -1182,8 +1337,8 @@ const BullpenTab = {
       }
       this.isPanning = true;
       this.setOrigin({
-        col: this.dragStart.origin.col - dx / this.columnWidth,
-        row: this.dragStart.origin.row - dy / this.rowHeight,
+        col: this.dragStart.origin.col - dx / this.columnPitch,
+        row: this.rowLogicalAtPixel(-dy, this.dragStart.origin.row),
       });
     },
     onViewportPointerUp(e) {
@@ -1832,13 +1987,10 @@ const BullpenTab = {
       return GridGeometry.parseCellRef(text);
     },
     goToCoord(coord) {
-      const visibleCols = this.viewportPx.width / this.columnWidth;
-      const visibleRows = this.viewportPx.height / this.rowHeight;
+      const pixel = this.coordPixel(coord);
       const isVisible =
-        coord.col + 1 > this.viewportOrigin.col &&
-        coord.col < this.viewportOrigin.col + visibleCols &&
-        coord.row + 1 > this.viewportOrigin.row &&
-        coord.row < this.viewportOrigin.row + visibleRows;
+        pixel.x + this.columnWidth > 0 && pixel.x < this.viewportPx.width &&
+        pixel.y + this.rowHeightForRow(coord.row) > 0 && pixel.y < this.viewportPx.height;
       if (!isVisible) {
         this.setOrigin({ col: coord.col, row: coord.row });
       }
@@ -1887,12 +2039,15 @@ const BullpenTab = {
     ensureCoordVisible(coord) {
       let col = this.viewportOrigin.col;
       let row = this.viewportOrigin.row;
-      const visibleCols = this.viewportPx.width / this.columnWidth;
-      const visibleRows = this.viewportPx.height / this.rowHeight;
-      if (coord.col < col) col = coord.col;
-      if (coord.row < row) row = coord.row;
-      if (coord.col + 1 > col + visibleCols) col = coord.col + 1 - visibleCols;
-      if (coord.row + 1 > row + visibleRows) row = coord.row + 1 - visibleRows;
+      const pixel = this.coordPixel(coord);
+      if (pixel.x < 0) col = coord.col;
+      else if (pixel.x + this.columnWidth > this.viewportPx.width) {
+        col += Math.min(pixel.x, pixel.x + this.columnWidth - this.viewportPx.width) / this.columnPitch;
+      }
+      if (pixel.y < 0) row = coord.row;
+      else if (pixel.y + this.rowHeightForRow(coord.row) > this.viewportPx.height) {
+        row = this.rowLogicalAtPixel(Math.min(pixel.y, pixel.y + this.rowHeightForRow(coord.row) - this.viewportPx.height));
+      }
       this.setOrigin({ col, row });
     },
     flashBoundary(dir) {
@@ -2262,17 +2417,17 @@ const BullpenTab = {
       const maxCol = Math.max(...cols);
       const minRow = Math.min(...rows);
       const maxRow = Math.max(...rows);
-      const width = (maxCol - minCol + 1) * this.columnWidth;
+      const width = (maxCol - minCol) * this.columnPitch + this.columnWidth;
       const height = this.rowSpanHeight(minRow, maxRow);
       const root = document.createElement('div');
       root.className = 'worker-group-drag-image';
       root.style.width = `${width}px`;
       root.style.height = `${height}px`;
-      const sourceDx = (sourceItem.coord.col - minCol) * this.columnWidth;
+      const sourceDx = (sourceItem.coord.col - minCol) * this.columnPitch;
       const sourceDy = this.rowOffsetBetween(minRow, sourceItem.coord.row);
       for (const item of items) {
         const slot = item.slotIndex;
-        const left = (item.coord.col - minCol) * this.columnWidth;
+        const left = (item.coord.col - minCol) * this.columnPitch;
         const top = this.rowOffsetBetween(minRow, item.coord.row);
         const height = this.rowHeightForRow(item.coord.row);
         const cardEl = this.workerElementForSlot(slot);
@@ -2341,14 +2496,16 @@ const BullpenTab = {
     },
     _workerDragCoordFromEvent(e) {
       const offset = window._bullpenWorkerDrag?.pointerOffset;
-      const offsetX = Number(offset?.x);
-      const offsetY = Number(offset?.y);
-      if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return this.coordFromEvent(e);
+      const offsetX = Number(offset?.x) || 0;
+      const offsetY = Number(offset?.y) || 0;
       const rect = this.dragViewportRect || this.$refs.viewport.getBoundingClientRect();
-      const x = e.clientX - rect.left - this.headerWidth - offsetX;
-      const y = e.clientY - rect.top - this.headerHeight - offsetY;
+      const halfGap = this.flowGutter / 2;
+      const x = e.clientX - rect.left - this.headerWidth - offsetX + halfGap;
+      const y = e.clientY - rect.top - this.headerHeight - offsetY + halfGap;
+      if (this.flowMode && (e.clientX < rect.left + this.headerWidth || e.clientX >= rect.right ||
+          e.clientY < rect.top + this.headerHeight || e.clientY >= rect.bottom)) return null;
       return {
-        col: Math.floor((Number(this.viewportOrigin.col) || 0) + (Number(x) || 0) / this.columnWidth),
+        col: Math.floor((Number(this.viewportOrigin.col) || 0) + (Number(x) || 0) / this.columnPitch),
         row: this.rowFromPixel(y),
       };
     },
@@ -2377,6 +2534,50 @@ const BullpenTab = {
         moves.push({ slot, to_coord: target });
       }
       return { source, slots, moves };
+    },
+    singleFlowMoves(source, coord) {
+      const from = this.workerItemBySlot[source];
+      if (!from || !this.isWritableCoord(coord)) return [];
+      const to = this.itemAtCoord(coord);
+      if (to?.slotIndex === source) return [];
+      const moves = [{ slot: source, to_coord: coord, resultSlot: to?.slotIndex ?? source }];
+      if (to) moves.push({ slot: to.slotIndex, to_coord: from.coord, resultSlot: source });
+      return moves;
+    },
+    beginFlowMove(moves) {
+      if (!this.flowMode || !moves.length) return undefined;
+      const token = (this._flowMoveSequence || 0) + 1;
+      this._flowMoveSequence = token;
+      this.flowPendingMove = {
+        token,
+        moves,
+        origins: moves.map(move => this.workerItemBySlot[move.slot]?.coord),
+      };
+      const finish = () => {
+        if (this.flowPendingMove?.token !== token) return;
+        this.flowPendingMove = null;
+        clearTimeout(this._flowMoveTimer);
+      };
+      clearTimeout(this._flowMoveTimer);
+      this._flowMoveTimer = setTimeout(finish, 3000);
+      // The server emits the authoritative layout before acknowledging the move.
+      return finish;
+    },
+    reconcileFlowMove() {
+      const pending = this.flowPendingMove;
+      if (!pending) return;
+      const moved = new Set(pending.moves.map(move => move.slot));
+      const diverged = pending.moves.some((move, index) => {
+        const current = this.workerItemBySlot[move.slot]?.coord;
+        const origin = pending.origins[index];
+        if (!current || !origin || current.col !== origin.col || current.row !== origin.row) return true;
+        const target = this.itemAtCoord(move.to_coord);
+        return target && !moved.has(target.slotIndex);
+      });
+      if (diverged) {
+        this.flowPendingMove = null;
+        clearTimeout(this._flowMoveTimer);
+      }
     },
     canDropWorkerAtSlot(sourceSlot, targetSlot, e) {
       if (e && !this.dragViewportRect) this.dragViewportRect = this.$refs.viewport.getBoundingClientRect();
@@ -2440,10 +2641,11 @@ const BullpenTab = {
       if (!Number.isInteger(source) || !sourceItem || !coord || !this.isWritableCoord(coord)) return false;
       const occupied = this.itemAtCoord(coord);
       if (occupied && occupied.slotIndex === source) return true;
+      const onMove = this.flowMode ? this.beginFlowMove(this.singleFlowMoves(source, coord)) : undefined;
       if (occupied) {
-        this.$root.moveWorker(source, occupied.slotIndex);
+        this.$root.moveWorker(source, occupied.slotIndex, onMove);
       } else {
-        this.$root.moveWorker(source, coord);
+        this.$root.moveWorker(source, coord, onMove);
       }
       this.hoveredCoord = null;
       this.emptyMenuCoord = null;
@@ -2462,7 +2664,7 @@ const BullpenTab = {
       });
       if (!changed) return true;
       if (typeof this.$root.moveWorkerGroup === 'function') {
-        this.$root.moveWorkerGroup(plan.moves);
+        this.$root.moveWorkerGroup(plan.moves, this.flowMode ? this.beginFlowMove(plan.moves) : undefined);
       } else if (plan.moves.length === 1) {
         this.$root.moveWorker(plan.moves[0].slot, plan.moves[0].to_coord);
       } else {
@@ -2630,32 +2832,31 @@ const BullpenTab = {
       if (coord && this.lastDropTargetKey === key) return true;
       if (this._isSingletonWorkerDrag()) {
         if (!this.canDropWorkerAtCoord(source, coord)) {
-          this.dragOverCoord = null;
-          this.dropTargetCoords = [];
-          this.lastDropTargetKey = '';
+          this._clearDropTarget();
           return false;
         }
         this.lastDropTargetKey = key;
         this.dragOverCoord = { ...coord };
         this.dropTargetCoords = [{ col: coord.col, row: coord.row }];
+        if (this.flowMode) this.flowDragTarget = { source, coord, singleton };
         return true;
       }
       const plan = this.buildGroupMovePlan(source, coord, this._dragGroupSlots());
       if (!plan) {
-        this.dragOverCoord = null;
-        this.dropTargetCoords = [];
-        this.lastDropTargetKey = '';
+        this._clearDropTarget();
         return false;
       }
       this.lastDropTargetKey = key;
       this.dragOverCoord = { ...coord };
       this.dropTargetCoords = plan.moves.map(m => ({ col: m.to_coord.col, row: m.to_coord.row }));
+      if (this.flowMode) this.flowDragTarget = { source, coord, singleton, slots: plan.slots };
       return true;
     },
     _clearDropTarget() {
       this.dragOverCoord = null;
       this.dropTargetCoords = [];
       this.lastDropTargetKey = '';
+      this.flowDragTarget = null;
     },
     onEmptyDragOver(e, coord) {
       if (!this._isWorkerDrag(e)) return;

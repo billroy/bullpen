@@ -39,9 +39,8 @@ def test_submit_go_to_uses_selected_worker_before_cell_lookup():
 
 def test_go_to_coord_does_not_scroll_when_destination_is_already_visible():
     text = _read("static/components/BullpenTab.js")
-    assert "goToCoord(coord) {" in text
-    assert "const visibleCols = this.viewportPx.width / this.columnWidth;" in text
-    assert "const visibleRows = this.viewportPx.height / this.rowHeight;" in text
-    assert "const isVisible =" in text
-    assert "if (!isVisible) {" in text
-    assert "this.setOrigin({ col: coord.col, row: coord.row });" in text
+    go_to = text.split("    goToCoord(coord) {", 1)[1].split("    submitGoTo()", 1)[0]
+    assert "const pixel = this.coordPixel(coord);" in go_to
+    assert "pixel.x + this.columnWidth > 0 && pixel.x < this.viewportPx.width" in go_to
+    assert "pixel.y + this.rowHeightForRow(coord.row) > 0 && pixel.y < this.viewportPx.height" in go_to
+    assert "if (!isVisible) {\n        this.setOrigin({ col: coord.col, row: coord.row });" in go_to

@@ -1541,14 +1541,17 @@ const app = createApp({
       socket.emit('worker:remove_many', _wsData({ slots: workers.map(({ slot }) => slot) }));
       return true;
     }
-    function moveWorker(from, to) {
+    function moveWorker(from, to, onSettled) {
       const payload = { from };
       if (to && typeof to === 'object') payload.to_coord = to;
       else payload.to = to;
-      socket.emit('worker:move', _wsData(payload));
+      if (onSettled) socket.timeout(2500).emit('worker:move', _wsData(payload), onSettled);
+      else socket.emit('worker:move', _wsData(payload));
     }
-    function moveWorkerGroup(moves) {
-      socket.emit('worker:move_group', _wsData({ moves }));
+    function moveWorkerGroup(moves, onSettled) {
+      const payload = _wsData({ moves });
+      if (onSettled) socket.timeout(2500).emit('worker:move_group', payload, onSettled);
+      else socket.emit('worker:move_group', payload);
     }
     function pasteWorkerConfig({ coord, worker, replace }) { socket.emit('worker:paste', _wsData({ coord, worker, replace: !!replace })); }
     function pasteWorkerGroup(items) {

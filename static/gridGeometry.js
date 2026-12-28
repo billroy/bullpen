@@ -100,6 +100,49 @@
     };
   }
 
+  // A uniform track with sparse size overrides. All offsets are relative to
+  // track zero, so a large empty span costs the same as a short one.
+  function sparseAxis(pitch, overrides) {
+    const tracks = Object.keys(overrides).map(Number).sort((a, b) => a - b);
+    const offsets = [0];
+    let minPitch = pitch;
+    for (const track of tracks) {
+      const size = overrides[track];
+      offsets.push(offsets.at(-1) + size - pitch);
+      minPitch = Math.min(minPitch, size);
+    }
+
+    function start(track) {
+      let lo = 0;
+      let hi = tracks.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (tracks[mid] < track) lo = mid + 1;
+        else hi = mid;
+      }
+      return track * pitch + offsets[lo];
+    }
+
+    function toPixel(logical) {
+      const track = Math.floor(logical);
+      return start(track) + (logical - track) * (overrides[track] ?? pitch);
+    }
+
+    function toLogical(pixel) {
+      if (pixel <= 0 || !tracks.length) return pixel / pitch;
+      let lo = 0;
+      let hi = Math.ceil(pixel / minPitch) + 1;
+      while (lo + 1 < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (start(mid) <= pixel) lo = mid;
+        else hi = mid;
+      }
+      return lo + (pixel - start(lo)) / (overrides[lo] ?? pitch);
+    }
+
+    return { start, toPixel, toLogical };
+  }
+
   function occupiedBounds(coords) {
     if (!Array.isArray(coords) || !coords.length) return null;
     let colMin = Infinity, colMax = -Infinity, rowMin = Infinity, rowMax = -Infinity;
@@ -173,6 +216,7 @@
     overscanRange,
     pixelToCoord,
     coordToPixel,
+    sparseAxis,
     occupiedBounds,
     nearestOccupiedInDirection,
     clampOriginToBounds,

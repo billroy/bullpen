@@ -1,0 +1,202 @@
+"""Exercise routing and live geometry through the Workers tab."""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from server.init import DEFAULT_CONFIG, init_workspace
+from server.persistence import write_json
+
+
+def test_worker_flow_resolves_sparse_routes_and_avoids_card_interiors():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = r"""
+const assert = require('node:assert/strict');
+global.window = global;
+require('./static/gridGeometry.js');
+require('./static/workerFlow.js');
+
+const axis = GridGeometry.sparseAxis(56, { 1: 194, 91231: 104 });
+assert.equal(axis.start(100000), 5600186);
+assert.equal(axis.toLogical(axis.toPixel(91231.5)), 91231.5);
+
+const item = (slotIndex, col, row, name, disposition, type = 'ai') =>
+  ({ slotIndex, coord: { col, row }, worker: { name, disposition, type } });
+const items = [
+  item(0, 0, 0, 'Start', 'worker: STRASSE'),
+  item(1, 1, 0, 'Value', '', 'value'),
+  item(2, 2, 0, 'Straße', 'done'),
+  item(3, 0, 1, 'Pool', 'random:'),
+  item(4, 1, 1, 'Adjacent', 'pass:up'),
+  item(5, 2, 1, 'Another', 'done'),
+  item(6, 99000, 99999, 'Offscreen', 'done'),
+  item(7, 3, 0, 'Local', 'pass:random'),
+];
+const columns = [{ key: 'done', label: 'Done' }];
+const nodes = WorkerFlow.resolve(items, columns);
+assert.deepEqual(nodes.get(0).routes[0].targets, [2]);
+assert.deepEqual(nodes.get(1).routes, []);
+assert.deepEqual(nodes.get(3).routes[0].targets, [0, 2, 4, 5, 6, 7]);
+assert.match(nodes.get(4).routes[0].issue, /cannot accept/);
+assert.deepEqual(nodes.get(7).routes[0].targets, [2]);
+
+const projection = WorkerFlow.project(items, [
+  { slot: 1, resultSlot: 2, to_coord: { col: 2, row: 0 } },
+  { slot: 2, resultSlot: 1, to_coord: { col: 1, row: 0 } },
+]);
+assert.deepEqual(WorkerFlow.resolve(projection, columns).get(4).routes[0].targets, [2]);
+assert.equal(items[1].coord.col, 1);
+
+const rects = new Map(items.filter(({ coord }) => coord.col < 6).map(({ slotIndex, coord }) => {
+  const left = coord.col * 244 + 1;
+  const top = coord.row * 100 + 1;
+  return [slotIndex, { left, top, right: left + 218, bottom: top + 74 }];
+}));
+const drawing = WorkerFlow.draw(nodes, {
+  rects, viewport: { width: 1000, height: 240 }, gap: 24, selectedSlot: 0,
+  guides: { x: [-12, 232, 476, 720, 964], y: [-12, 88, 188] },
+});
+const path = drawing.paths.find(candidate => candidate.source === 0 && candidate.target === 2);
+assert.equal(path.kind, 'worker');
+const coords = [...path.d.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map(match => match.slice(1).map(Number));
+assert.ok(coords.length > 2);
+const obstacle = rects.get(1);
+for (let i = 1; i < coords.length; i++) {
+  const [x1, y1] = coords[i - 1];
+  const [x2, y2] = coords[i];
+  assert.ok(x1 === x2 || y1 === y2);
+  assert.ok(Math.max(x1, x2) <= obstacle.left || Math.min(x1, x2) >= obstacle.right ||
+            Math.max(y1, y2) <= obstacle.top || Math.min(y1, y2) >= obstacle.bottom);
+}
+assert.ok(drawing.labels.some(label => label.source === 3 && label.text.includes('6 candidates')));
+assert.equal(drawing.paths.filter(edge => edge.source === 3 && edge.target != null).length, 1);
+"""
+    result = subprocess.run(
+        [node, "-e", script], cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_worker_flow_previews_moves_and_resizes(tmp_path):
+    from tests.test_frontend_add_worker_dialog_playwright import (
+        _free_port, _start_server, _wait_for_server, expect, sync_playwright,
+    )
+
+    workspace = str(tmp_path / "workspace")
+    os.mkdir(workspace)
+    bullpen = init_workspace(workspace)
+    write_json(os.path.join(bullpen, "layout.json"), {"slots": [
+        {"name": "Intake", "col": 0, "row": 0, "disposition": "pass:right", "activation": "on_queue", "watch_column": "inbox"},
+        {"name": "Reviewer", "col": 1, "row": 0, "disposition": "review"},
+        {"name": "Dispatcher", "col": 1, "row": 1, "disposition": "pass:random", "activation": "on_queue", "watch_column": "review"},
+        {"name": "Luis", "col": 2, "row": 0, "disposition": "worker: Reviewer"},
+    ]})
+    write_json(os.path.join(bullpen, "config.json"), {
+        **DEFAULT_CONFIG,
+        "grid": {**DEFAULT_CONFIG["grid"], "rowHeight": 120, "rowHeights": {"1": 72}},
+    })
+
+    port = _free_port()
+    process = _start_server(workspace, port)
+    try:
+        url = f"http://127.0.0.1:{port}"
+        _wait_for_server(url)
+        with sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch()
+            except Exception as exc:
+                if "Executable doesn't exist" in str(exc) or "MachPortRendezvousServer" in str(exc):
+                    pytest.skip("Playwright browser launch is unavailable")
+                raise
+            with browser:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(url, wait_until="domcontentloaded")
+                page.get_by_role("button", name="Workers", exact=True).click()
+                toggle = page.get_by_role("button", name="Show connections")
+                cards = page.locator(".worker-grid-canvas .worker-card")
+                expect(cards).to_have_count(4)
+                intake = cards.filter(has=page.locator(".worker-card-name", has_text="Intake"))
+                reviewer = cards.filter(has=page.locator(".worker-card-name", has_text="Reviewer"))
+                path = page.locator('.worker-flow-path[data-source-slot="0"][data-target-slot="1"] .worker-flow-line')
+                expect(toggle).to_have_attribute("aria-pressed", "false")
+                normal = reviewer.bounding_box()
+                toggle.press("Space")
+                expect(toggle).to_have_attribute("aria-pressed", "true")
+                expect(path).to_have_count(1)
+                assert reviewer.bounding_box()["x"] == pytest.approx(normal["x"] + 24)
+                assert reviewer.bounding_box()["width"] == pytest.approx(normal["width"])
+                expect(page.locator(".worker-flow-label text", has_text=re.compile("▤\\s*Review$"))).to_have_count(2)
+                expect(page.locator('.worker-flow-path.worker-flow-random[data-source-slot="2"][data-target-slot="1"]')).to_have_count(1)
+
+                original_path = path.get_attribute("d")
+                row_handle = page.locator(".worker-grid-row-resize").first.bounding_box()
+                page.mouse.move(row_handle["x"] + 8, row_handle["y"] + 4)
+                page.mouse.down()
+                page.mouse.move(row_handle["x"] + 8, row_handle["y"] + 31, steps=4)
+                expect(path).not_to_have_attribute("d", original_path)
+                page.mouse.up()
+
+                taller_path = path.get_attribute("d")
+                col_handle = page.locator(".worker-grid-column-resize").first.bounding_box()
+                page.mouse.move(col_handle["x"] + 4, col_handle["y"] + 8)
+                page.mouse.down()
+                page.mouse.move(col_handle["x"] + 45, col_handle["y"] + 8, steps=4)
+                expect(path).not_to_have_attribute("d", taller_path)
+                page.mouse.up()
+
+                # A shift-drag onto B1 previews the swap before pointerup.
+                a = intake.bounding_box()
+                b = reviewer.bounding_box()
+                page.keyboard.down("Shift")
+                page.mouse.move(a["x"] + 35, a["y"] + 50)
+                page.mouse.down()
+                page.mouse.move(b["x"] + 35, b["y"] + 50, steps=8)
+                expect(page.locator(".worker-flow-card-preview")).to_have_count(2)
+                expect(path).to_have_count(0)
+                expect(page.locator('.worker-flow-path[data-source-slot="0"][data-target-slot="3"]')).to_have_count(1)
+                assert intake.bounding_box()["x"] == pytest.approx(a["x"])
+                page.mouse.up()
+                page.keyboard.up("Shift")
+                expect(page.locator(".worker-flow-card-preview")).to_have_count(0)
+                expect(page.locator('.worker-flow-path[data-source-slot="1"][data-target-slot="3"]')).to_have_count(1)
+                assert intake.bounding_box()["x"] == pytest.approx(b["x"])
+
+                page.locator(".worker-flow-details summary").click()
+                expect(page.get_by_role("button", name="Luis · C1")).to_be_visible()
+
+                # The native group drag previews every member and clears on dragend.
+                page.locator(".worker-flow-details summary").click()
+                canvas = page.locator(".worker-grid-canvas")
+                row_three = page.locator(".worker-grid-row-header").nth(2).bounding_box()
+                transfer = page.evaluate_handle("new DataTransfer()")
+                intake.dispatch_event("dragstart", {"dataTransfer": transfer, "clientX": b["x"] + 40, "clientY": b["y"] + 40})
+                canvas.dispatch_event("dragover", {"dataTransfer": transfer, "clientX": b["x"] + 40, "clientY": row_three["y"] + 40})
+                expect(page.locator(".worker-flow-card-preview", has_text="Intake")).to_be_visible()
+                expect(page.locator(".worker-flow-card-preview", has_text="Luis")).to_be_visible()
+                intake.dispatch_event("dragend", {"dataTransfer": transfer})
+                expect(page.locator(".worker-flow-card-preview")).to_have_count(0)
+                expect(page.locator('.worker-flow-path[data-source-slot="1"][data-target-slot="3"]')).to_have_count(1)
+
+                page.reload(wait_until="domcontentloaded")
+                if not toggle.is_visible():
+                    page.get_by_role("button", name="Workers", exact=True).click()
+                expect(toggle).to_have_attribute("aria-pressed", "true")
+                toggle.click()
+                expect(page.locator(".worker-flow-layer")).to_have_count(0)
+                assert not errors
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
