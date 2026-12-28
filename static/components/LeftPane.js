@@ -53,7 +53,8 @@ const LeftPane = {
           </div>
         </div>
       </div>
-      <div v-if="activeWorkspaceId" class="left-pane-section">
+      <div v-if="activeWorkspaceId" class="left-pane-workspace" :style="workspacePaneStyle">
+      <div id="left-pane-tickets" class="left-pane-section">
         <div class="section-header">
           <select class="column-select" v-model="selectedColumn">
             <option v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}</option>
@@ -76,12 +77,30 @@ const LeftPane = {
           </div>
         </div>
       </div>
-      <div v-if="activeWorkspaceId" class="left-pane-section">
+      <div
+        class="left-pane-splitter"
+        role="separator"
+        aria-label="Resize Tickets and Workers"
+        aria-orientation="horizontal"
+        aria-controls="left-pane-tickets"
+        aria-valuemin="25"
+        aria-valuemax="75"
+        :aria-valuenow="ticketPaneShare"
+        :tabindex="visible ? 0 : -1"
+        title="Drag to resize. Double-click to reset."
+        @pointerdown="onResizeDown($event, true)"
+        @dblclick="setTicketPaneShare(50)"
+        @keydown.up.stop.prevent="setTicketPaneShare(ticketPaneShare - 5)"
+        @keydown.down.stop.prevent="setTicketPaneShare(ticketPaneShare + 5)"
+        @keydown.home.stop.prevent="setTicketPaneShare(25)"
+        @keydown.end.stop.prevent="setTicketPaneShare(75)"
+      ></div>
+      <div class="left-pane-section">
         <div class="section-header">
           <h3>Workers</h3>
           <button type="button" class="btn btn-sm" @click="$emit('add-worker')">Add a Worker</button>
         </div>
-        <div class="worker-roster">
+        <div class="worker-roster" @scroll="closeWorkerMenu">
           <div v-if="!workerList.length" class="empty-state">No workers configured</div>
           <div v-for="w in workerList" :key="w.slot"
                class="roster-item"
@@ -126,6 +145,7 @@ const LeftPane = {
             </Teleport>
           </div>
         </div>
+      </div>
       </div>
       </div>
     </div>
@@ -311,6 +331,12 @@ const LeftPane = {
       if (!this.visible) return null;
       return { width: `${this.draggingWidth || this.paneWidth}px` };
     },
+    workspacePaneStyle() {
+      return {
+        '--ticket-pane-share': `${this.ticketPaneShare}fr`,
+        '--worker-pane-share': `${100 - this.ticketPaneShare}fr`,
+      };
+    },
     projectCount() {
       return Array.isArray(this.projects) ? this.projects.length : 0;
     }
@@ -384,6 +410,7 @@ const LeftPane = {
       showEmptyProjectHint: false,
       emptyProjectHintInitialized: false,
       paneWidth: LeftPane._loadPaneWidth(),
+      ticketPaneShare: LeftPane._loadTicketPaneShare(),
       resizing: null,
       draggingWidth: null,
       now: Date.now(),
@@ -858,28 +885,41 @@ const LeftPane = {
       const type = String(worker?.type || 'ai');
       return !['value', 'eval'].includes(type);
     },
-    onResizeDown(e) {
+    onResizeDown(e, split = false) {
       if (e.button !== 0) return;
       if (this.resizing) return;
       e.preventDefault();
       e.stopPropagation();
-      this.resizing = {
-        startX: e.clientX,
-        startWidth: this.paneWidth,
-        pointerId: e.pointerId,
-      };
-      this.draggingWidth = this.paneWidth;
+      const handle = e.currentTarget;
+      if (split) {
+        this.closeWorkerMenu();
+        handle.focus({ preventScroll: true });
+      } else {
+        this.draggingWidth = this.paneWidth;
+      }
+      this.resizing = split
+        ? {
+            split, pointerId: e.pointerId, startY: e.clientY, startShare: this.ticketPaneShare,
+            availableHeight: handle.parentElement.clientHeight - handle.offsetHeight,
+          }
+        : { split, pointerId: e.pointerId, startX: e.clientX, startWidth: this.paneWidth };
       this._resizeMoveHandler = (ev) => this.onResizeMove(ev);
       this._resizeUpHandler = (ev) => this.onResizeUp(ev);
       window.addEventListener('pointermove', this._resizeMoveHandler);
       window.addEventListener('pointerup', this._resizeUpHandler);
       window.addEventListener('pointercancel', this._resizeUpHandler);
-      document.body.style.cursor = 'col-resize';
+      document.body.style.cursor = split ? 'row-resize' : 'col-resize';
       document.body.style.userSelect = 'none';
     },
     onResizeMove(e) {
       if (!this.resizing) return;
       if (e.pointerId !== this.resizing.pointerId) return;
+      if (this.resizing.split) {
+        const { startY, startShare, availableHeight } = this.resizing;
+        const change = (e.clientY - startY) / availableHeight * 100;
+        this.ticketPaneShare = LeftPane._clampTicketPaneShare(Math.round(startShare + change));
+        return;
+      }
       const dx = e.clientX - this.resizing.startX;
       const next = this.resizing.startWidth + dx;
       this.draggingWidth = LeftPane._clampWidth(Math.round(next));
@@ -888,12 +928,15 @@ const LeftPane = {
       if (!this.resizing) return;
       if (e && e.pointerId !== this.resizing.pointerId) return;
       this._teardownResizeListeners();
+      const { split } = this.resizing;
       const dragged = this.draggingWidth;
       this.resizing = null;
       this.draggingWidth = null;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
-      if (dragged != null) {
+      if (split) {
+        this.setTicketPaneShare(this.ticketPaneShare);
+      } else if (dragged != null) {
         this.paneWidth = LeftPane._clampWidth(dragged);
         try {
           localStorage.setItem('bullpen.leftPaneWidth', String(this.paneWidth));
@@ -904,6 +947,13 @@ const LeftPane = {
       this.paneWidth = 280;
       try {
         localStorage.setItem('bullpen.leftPaneWidth', '280');
+      } catch (e) { /* ignore */ }
+    },
+    setTicketPaneShare(share) {
+      this.closeWorkerMenu();
+      this.ticketPaneShare = LeftPane._clampTicketPaneShare(share);
+      try {
+        localStorage.setItem('bullpen.ticketPaneShare', String(this.ticketPaneShare));
       } catch (e) { /* ignore */ }
     },
     _teardownResizeListeners() {
@@ -918,6 +968,16 @@ const LeftPane = {
   },
   _clampWidth(w) {
     return Math.max(200, Math.min(520, w));
+  },
+  _clampTicketPaneShare(share) {
+    return Math.max(25, Math.min(75, share));
+  },
+  _loadTicketPaneShare() {
+    try {
+      const share = parseInt(localStorage.getItem('bullpen.ticketPaneShare'), 10);
+      if (Number.isFinite(share)) return LeftPane._clampTicketPaneShare(share);
+    } catch (e) { /* ignore */ }
+    return 50;
   },
   _loadPaneWidth() {
     try {
