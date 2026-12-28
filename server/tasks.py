@@ -16,6 +16,12 @@ from server.usage import reported_task_time_ms_value
 
 BASE62 = string.digits + string.ascii_uppercase + string.ascii_lowercase
 LAST_STDOUT_MAX_BYTES = 65_536
+on_live_ticket_counts_changed = None
+
+
+def _notify_live_ticket_counts_changed(bp_dir):
+    if on_live_ticket_counts_changed is not None:
+        on_live_ticket_counts_changed(bp_dir)
 
 
 def _encode_last_stdout(value):
@@ -96,6 +102,7 @@ def create_task(bp_dir, title, description="", task_type="task", priority="norma
 
     path = os.path.join(_tasks_dir(bp_dir), f"{slug}.md")
     write_frontmatter(path, meta, body, slug)
+    _notify_live_ticket_counts_changed(bp_dir)
 
     return _with_reported_task_time({**meta, "id": slug, "body": body})
 
@@ -123,6 +130,7 @@ def update_task(bp_dir, task_id, fields):
     path = os.path.join(_tasks_dir(bp_dir), f"{task_id}.md")
     ensure_within(path, _tasks_dir(bp_dir))
     meta, body, slug = read_frontmatter(path)
+    old_status = meta.get("status")
 
     # Update body if provided
     if "body" in fields:
@@ -135,6 +143,8 @@ def update_task(bp_dir, task_id, fields):
 
     meta["updated_at"] = _now_iso()
     write_frontmatter(path, meta, body, slug)
+    if meta.get("status") != old_status:
+        _notify_live_ticket_counts_changed(bp_dir)
 
     return _with_reported_task_time({**meta, "id": slug or task_id, "body": body})
 
@@ -157,6 +167,8 @@ def move_task_to_bp_dir(source_bp_dir, dest_bp_dir, task_id):
     meta["updated_at"] = _now_iso()
     write_frontmatter(dst, meta, body, slug)
     os.remove(src)
+    _notify_live_ticket_counts_changed(source_bp_dir)
+    _notify_live_ticket_counts_changed(dest_bp_dir)
     return _with_reported_task_time({**meta, "id": slug, "body": body})
 
 
@@ -166,6 +178,7 @@ def delete_task(bp_dir, task_id):
     ensure_within(path, _tasks_dir(bp_dir))
     if os.path.exists(path):
         os.remove(path)
+        _notify_live_ticket_counts_changed(bp_dir)
 
 
 def archive_task(bp_dir, task_id):
@@ -178,6 +191,7 @@ def archive_task(bp_dir, task_id):
     dst = os.path.join(archive_dir, f"{task_id}.md")
     if os.path.exists(src):
         os.replace(src, dst)
+        _notify_live_ticket_counts_changed(bp_dir)
 
 
 def archive_done_tasks(bp_dir):

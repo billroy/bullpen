@@ -217,7 +217,10 @@ def test_public_function_catalog_examples_are_supported_by_evaluator():
                 evaluate_formula(entry["examples"][0], slots, current_index=0, cols=2)
             assert caught.value.code == "#N/A"
         else:
-            result = evaluate_formula(entry["examples"][0], slots, current_index=0, cols=2)
+            result = evaluate_formula(
+                entry["examples"][0], slots, current_index=0, cols=2,
+                ticket_count={"Approved": 2}.get,
+            )
             assert result is not None, entry["name"]
 
 

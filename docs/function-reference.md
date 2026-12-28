@@ -1,6 +1,6 @@
 # Bullpen Formula Function Reference
 
-This reference documents the 173 public functions returned by Bullpen's
+This reference documents the 174 public functions returned by Bullpen's
 `list_formula_functions` MCP tool. It describes the current server-authoritative
 evaluator, not the complete Excel or Google Sheets function set.
 
@@ -391,6 +391,21 @@ Counts numeric scalar and range items. Blanks, text, and Booleans are not
 counted.
 
 **Example:** `=COUNT(A1:C10)`
+
+### `TICKETS`
+
+**Syntax:** `TICKETS(column)`
+
+Counts tickets in a configured Kanban column in the current workspace. Supply
+its display label or status key as text. Matching ignores case and surrounding
+whitespace. A matching status key takes precedence over a display label.
+Returns `0` for an empty column and `#N/A` if the column is unknown or
+ambiguous. Archived tickets are excluded.
+
+The cell and its dependents recalculate when tickets are added, moved, archived,
+or deleted, or when the configured columns change.
+
+**Example:** `=TICKETS("Approved")`
 
 ### `ABS`
 

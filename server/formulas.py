@@ -520,6 +520,20 @@ def parse_formula(source: str):
     return Parser(tokenize(source)).parse()
 
 
+def uses_ticket_counts(source: str) -> bool:
+    """Detect calls to TICKETS without treating quoted content as a call."""
+    if "tickets" not in source.casefold():
+        return False
+    try:
+        tokens = tokenize(source)
+    except FormulaError:
+        return False
+    return any(
+        token.kind == "IDENT" and token.value.upper() == "TICKETS" and following.kind == "("
+        for token, following in zip(tokens, tokens[1:])
+    )
+
+
 def _canonical_text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -793,7 +807,8 @@ def _bounded_join(parts: list[str], delimiter: str, position: int, *, label: str
 class Evaluator:
     def __init__(self, slots: list[Any], *, current_index: int | None = None, cols: int = 4,
                  now: datetime | None = None, timezone_name: str | None = "UTC",
-                 resolver: FormulaResolver | None = None):
+                 resolver: FormulaResolver | None = None,
+                 ticket_count: Callable[[str], int | None] | None = None):
         self.slots = slots
         self.current_index = current_index
         self.cols = cols
@@ -815,6 +830,7 @@ class Evaluator:
             self.now = self.now.replace(tzinfo=timezone.utc)
         self.timezone = _formula_timezone(timezone_name)
         self.resolver = resolver or FormulaResolver(slots, cols=cols)
+        self.ticket_count = ticket_count
         self.steps = 0
 
     def _charge(self, count: int = 1) -> None:
@@ -1056,6 +1072,15 @@ class Evaluator:
                 raise FormulaError("#VALUE!", f"{name} requires cell coordinates", position)
             return self.current_coord["row"] + 1 if name == "ROW" else self.current_coord["col"] + 1
         values = self._args(args)
+        if name == "TICKETS":
+            self._arity(name, values, 1, position)
+            column = values[0]
+            if not isinstance(column, str) or not column.strip() or self.ticket_count is None:
+                raise FormulaError("#N/A", "Ticket column not found", position)
+            count = self.ticket_count(column)
+            if count is None:
+                raise FormulaError("#N/A", f"Ticket column not found: {column}", position)
+            return count
         if name in {"SUM", "AVERAGE", "MIN", "MAX", "COUNT"}:
             flat = self._flatten(values)
             numbers = [value for value in flat if isinstance(value, (int, float)) and not isinstance(value, bool)]
@@ -1914,7 +1939,8 @@ class Evaluator:
 
 def evaluate_formula(source: str, slots: list[Any], *, current_index: int | None = None, cols: int = 4,
                      now: datetime | None = None, timezone_name: str | None = "UTC",
-                     resolver: FormulaResolver | None = None) -> EvaluationResult:
+                     resolver: FormulaResolver | None = None,
+                     ticket_count: Callable[[str], int | None] | None = None) -> EvaluationResult:
     ast = parse_formula(source)
     evaluator = Evaluator(
         slots,
@@ -1923,6 +1949,7 @@ def evaluate_formula(source: str, slots: list[Any], *, current_index: int | None
         now=now,
         timezone_name=timezone_name,
         resolver=resolver,
+        ticket_count=ticket_count,
     )
     try:
         value = evaluator.evaluate(ast)
@@ -2097,6 +2124,7 @@ def recalculate_layout(
     timezone_name: str | None = "UTC",
     calculation_id: str | None = None,
     record_history: bool = True,
+    ticket_count: Callable[[str], int | None] | None = None,
 ) -> dict[str, Any]:
     """Recalculate one affected formula generation in place without persistence or events."""
     slots = layout.get("slots", []) if isinstance(layout, dict) else []
@@ -2198,6 +2226,7 @@ def recalculate_layout(
                 now=now,
                 timezone_name=timezone_name,
                 resolver=resolver,
+                ticket_count=ticket_count,
             )
             value, resolved_type = coerce_formula_result(result.value, slot.get("value_type", "auto"))
             slot["value"] = value

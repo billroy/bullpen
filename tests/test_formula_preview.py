@@ -137,3 +137,43 @@ def test_formula_preview_uses_sheet_limits_and_duplicate_name_warnings(preview_c
         "message": "Formula must start with =",
     }
     assert layout_path.read_bytes() == before_layout
+
+
+def test_ticket_count_formulas_follow_live_columns_and_dependents(preview_clients):
+    requester, observer, _app = preview_clients
+    approved = {"key": "approved_work", "label": "Approved"}
+    inbox = {"key": "inbox", "label": "Inbox"}
+    requester.emit("config:update", {"columns": [inbox, approved]})
+    requester.get_received()
+    observer.get_received()
+
+    for ref, formula in [("A1", '=tickets("aPpRoVeD")'), ("B1", "=A1+10")]:
+        requester.emit("formula:set", {"ref": ref, "formula": formula})
+        assert _event(requester, "layout:updated") is not None
+    observer.get_received()
+
+    assert _preview(requester, '=TICKETS(" APPROVED_WORK ")', "empty")["value"] == 0
+    assert _preview(requester, '=TICKETS("bogus")', "unknown")["error"]["code"] == "#N/A"
+    assert _preview(requester, "=TICKETS(123)", "non-text")["error"]["code"] == "#N/A"
+
+    def assert_counts(expected):
+        updates = [item["args"][0] for item in observer.get_received() if item["name"] == "layout:updated"]
+        cells = {cell["col"]: cell for cell in updates[-1]["slots"] if cell and cell.get("formula")}
+        assert (cells[0]["value"], cells[1]["value"]) == (expected, expected + 10)
+
+    requester.emit("task:create", {"title": "First approval", "status": "approved_work"})
+    ticket = _event(requester, "task:created")
+    assert_counts(1)
+    requester.emit("task:update", {"id": ticket["id"], "status": "inbox"})
+    assert_counts(0)
+    requester.emit("task:update", {"id": ticket["id"], "status": "approved_work"})
+    assert_counts(1)
+    requester.emit("task:archive", {"id": ticket["id"]})
+    assert_counts(0)
+    assert _preview(requester, '=TICKETS("Approved")', "archived")["value"] == 0
+
+    requester.emit("config:update", {"columns": [inbox, {**approved, "label": "Accepted"}]})
+    layout = _event(observer, "layout:updated")
+    assert layout["slots"][0]["formula_state"]["error_code"] == "#N/A"
+    assert layout["slots"][1]["formula_state"]["error_code"] == "#N/A"
+    assert _preview(requester, '=TICKETS("Accepted")', "renamed")["value"] == 0

@@ -246,6 +246,7 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
                 cols=dst_cols,
                 calculated_at=transfer_time,
                 timezone_name=dst_config.get("timezone", "UTC"),
+                ticket_count=formula_runtime.ticket_count_lookup(dst_ws.bp_dir, dst_config),
             )
         else:
             bump_layout_revision(dst_layout)
@@ -287,6 +288,7 @@ def transfer_worker(manager, source_workspace_id, source_slot, dest_workspace_id
                         cols=src_cols,
                         calculated_at=transfer_time,
                         timezone_name=src_config.get("timezone", "UTC"),
+                        ticket_count=formula_runtime.ticket_count_lookup(src_ws.bp_dir, src_config),
                     )
                 else:
                     bump_layout_revision(src_layout)

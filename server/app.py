@@ -692,6 +692,7 @@ def reconcile(bp_dir):
             calculated_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             timezone_name=config.get("timezone", "UTC"),
             record_history=False,
+            ticket_count=formula_runtime.ticket_count_lookup(bp_dir, config),
         )
     else:
         bump_layout_revision(layout)

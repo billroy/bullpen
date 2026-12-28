@@ -768,18 +768,18 @@ def register_events(socketio, app):
 
     after_commit_state = threading.local()
 
-    def _after_commit(callback):
+    def _after_commit(callback, *, key=None):
         callbacks = getattr(after_commit_state, "callbacks", None)
         if callbacks is None:
             callback()
         else:
-            callbacks.append(callback)
+            callbacks.setdefault(callback if key is None else key, callback)
 
     def with_lock(fn):
         """Execute fn under write lock, emit error on failure."""
         def wrapper(data):
             previous_callbacks = getattr(after_commit_state, "callbacks", None)
-            callbacks = []
+            callbacks = {}
             after_commit_state.callbacks = callbacks
             result = None
             try:
@@ -796,9 +796,9 @@ def register_events(socketio, app):
             finally:
                 after_commit_state.callbacks = previous_callbacks
             if previous_callbacks is not None:
-                previous_callbacks.extend(callbacks)
+                previous_callbacks.update(callbacks)
             else:
-                for callback in callbacks:
+                for callback in callbacks.values():
                     try:
                         callback()
                     except Exception:
@@ -3709,6 +3709,7 @@ def register_events(socketio, app):
         record_history=True,
         deliver_triggers=True,
         now=None,
+        after_commit=_after_commit,
     ):
         """Calculate, persist, and broadcast one server-owned formula generation."""
         config = read_json(os.path.join(bp_dir, "config.json"))
@@ -3720,6 +3721,7 @@ def register_events(socketio, app):
             timezone_name=config.get("timezone", "UTC"),
             record_history=record_history,
             now=now,
+            ticket_count=formula_runtime.ticket_count_lookup(bp_dir, config),
         )
         generation = runtime_generation.calculation
         trigger_events = list(root_events or []) if deliver_triggers else []
@@ -3744,8 +3746,57 @@ def register_events(socketio, app):
         event_layout["calculation"] = runtime_generation.event_layout["calculation"]
         _emit("layout:updated", event_layout, ws_id)
         if queued_deliveries or layout.get(FORMULA_TRIGGER_OUTBOX_KEY):
-            _after_commit(lambda: _drain_formula_trigger_outbox(bp_dir, ws_id))
+            after_commit(lambda: _drain_formula_trigger_outbox(bp_dir, ws_id))
         return generation
+
+    pending_ticket_refreshes = set()
+    ticket_refresh_lock = threading.Lock()
+
+    def _refresh_ticket_formulas(bp_dir, ws_id):
+        callbacks = []
+        try:
+            with _write_lock:
+                layout = _load_layout(bp_dir)
+                slots = layout.get("slots", [])
+                roots = {
+                    index for index in _layout_formula_indices(layout)
+                    if formula_mod.uses_ticket_counts(slots[index]["formula"]["source"])
+                }
+                if roots:
+                    _commit_formula_generation(
+                        bp_dir, layout, root_indices=roots, updated_at=_now_iso(), ws_id=ws_id,
+                        changed_by="ticket count", after_commit=callbacks.append,
+                    )
+            for callback in callbacks:
+                callback()
+        except LayoutRecoveryRequired:
+            pass
+        except Exception:
+            logging.exception("Could not refresh ticket count formulas in workspace %s", ws_id)
+
+    def _ticket_counts_changed(bp_dir):
+        workspace = next((ws for ws in app.config["manager"].all_workspaces() if ws.bp_dir == bp_dir), None)
+        if workspace is None:
+            return
+        if getattr(after_commit_state, "callbacks", None) is not None:
+            _after_commit(lambda: _refresh_ticket_formulas(bp_dir, workspace.id), key=("tickets", bp_dir))
+            return
+
+        # Worker threads can change ticket status during a layout mutation.
+        # Refresh after the writer releases its lock and coalesce pending work.
+        with ticket_refresh_lock:
+            if bp_dir in pending_ticket_refreshes:
+                return
+            pending_ticket_refreshes.add(bp_dir)
+
+        def refresh():
+            with _write_lock, ticket_refresh_lock:
+                pending_ticket_refreshes.discard(bp_dir)
+            _refresh_ticket_formulas(bp_dir, workspace.id)
+
+        socketio.start_background_task(refresh)
+
+    task_mod.on_live_ticket_counts_changed = _ticket_counts_changed
 
     @socketio.on("formula:preview")
     @with_lock
@@ -3775,6 +3826,7 @@ def register_events(socketio, app):
                 current_index=None,
                 cols=_safe_legacy_cols(config),
                 timezone_name=config.get("timezone", "UTC"),
+                ticket_count=formula_runtime.ticket_count_lookup(bp_dir, config),
             )
             value, resolved_value_type = formula_mod.coerce_formula_result(result.value, "auto")
         except formula_mod.FormulaError as exc:
@@ -4085,12 +4137,15 @@ def register_events(socketio, app):
         ws_id, bp_dir = _resolve(data)
         sanitized = validate_config_update(data)
         config = read_json(os.path.join(bp_dir, "config.json"))
+        columns_changed = "columns" in sanitized and sanitized["columns"] != config.get("columns")
 
         for k, v in sanitized.items():
             config[k] = v
 
         write_json(os.path.join(bp_dir, "config.json"), config)
         _emit("config:updated", config, ws_id)
+        if columns_changed:
+            _ticket_counts_changed(bp_dir)
 
     def _set_worker_automation_paused(bp_dir, ws_id, paused, *, resume_recovery=False):
         config = read_json(os.path.join(bp_dir, "config.json"))

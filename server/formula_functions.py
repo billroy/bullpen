@@ -39,6 +39,7 @@ CORE_FORMULA_FUNCTIONS = (
     _function("MIN", "Math and aggregation", "MIN(value1, [value2], ...)", "Returns the smallest numeric value.", "=MIN(1,2,3)", accepts_ranges=True),
     _function("MAX", "Math and aggregation", "MAX(value1, [value2], ...)", "Returns the largest numeric value.", "=MAX(1,2,3)", accepts_ranges=True),
     _function("COUNT", "Math and aggregation", "COUNT(value1, [value2], ...)", "Counts numeric values in arguments and ranges.", "=COUNT(1,2,\"text\")", accepts_ranges=True),
+    _function("TICKETS", "Math and aggregation", "TICKETS(column)", "Counts live tickets in a Kanban column by label or status key, ignoring case.", '=TICKETS("Approved")'),
     _function("ABS", "Math and aggregation", "ABS(number)", "Returns the absolute value of a number.", "=ABS(-2)"),
     _function("ROUND", "Math and aggregation", "ROUND(number, [digits])", "Rounds a number to the requested decimal digits.", "=ROUND(1.25,1)"),
     _function("ROUNDUP", "Math and aggregation", "ROUNDUP(number, [digits])", "Rounds a number away from zero.", "=ROUNDUP(1.21,1)"),

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_formula_help_index_is_compact_and_covers_public_catalog():
     index = formula_help_index()
 
-    assert len(index) == 173
+    assert len(index) == 174
     assert {item["name"] for item in index} == FORMULA_FUNCTION_NAMES
     assert set(index[0]) == {"name", "category", "signature", "summary"}
     assert all("examples" not in item and "documentation" not in item for item in index)
@@ -49,7 +49,7 @@ def test_formula_help_socket_events_separate_index_from_detail(tmp_workspace):
     client.emit("formula-help:index", {"request_id": "index-1"})
     index_payload = _received_payload(client, "formula-help:indexed")
     assert index_payload["request_id"] == "index-1"
-    assert len(index_payload["functions"]) == 173
+    assert len(index_payload["functions"]) == 174
     assert "documentation" not in index_payload["functions"][0]
 
     client.emit("formula-help:function", {"request_id": "detail-1", "name": "SUM"})

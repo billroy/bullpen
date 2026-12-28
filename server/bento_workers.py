@@ -723,6 +723,7 @@ def apply_worker_bento(fileobj, *, bp_dir, placement=None, mode="merge", approva
             cols=cols,
             calculated_at=import_time,
             timezone_name=config.get("timezone", "UTC"),
+            ticket_count=formula_runtime.ticket_count_lookup(bp_dir, config),
         )
     else:
         bump_layout_revision(layout)

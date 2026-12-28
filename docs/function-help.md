@@ -103,7 +103,7 @@ retryable error. Formula editing continues to work normally.
 5. Opening one function makes one detail request and does not fetch other
    functions' detail.
 6. Reopening an already fetched function uses the page-memory cache.
-7. Searching finds all 173 public functions by name, category, signature, or
+7. Searching finds all 174 public functions by name, category, signature, or
    short summary.
 8. The secondary existing-Value editor provides the same `fx` and `F1`
    reference access.
