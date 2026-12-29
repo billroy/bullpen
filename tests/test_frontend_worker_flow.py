@@ -123,42 +123,50 @@ global.window = global;
 require('./static/gridGeometry.js');
 require('./static/workerFlow.js');
 
-// Each of these sparse slots starts at the same palette entry. The sources
-// fan in from both above and below a compact destination in the next column.
-const items = Array.from({ length: 6 }, (_, row) => ({
+// These sparse slots share a preferred color. The sources fan in from both
+// above and below a compact destination, before and after moving it right.
+const items = Array.from({ length: 7 }, (_, row) => ({
   slotIndex: row * 24,
   coord: { col: 0, row },
   worker: { name: `Source ${row}`, disposition: 'worker:Complete' },
 }));
-items.push({ slotIndex: 144, coord: { col: 1, row: 3 }, worker: { name: 'Complete', disposition: 'done' } });
-const nodes = WorkerFlow.resolve(items, [{ key: 'done', label: 'Done' }]);
-const rects = new Map(items.map(({ slotIndex, coord: { col, row } }) => [slotIndex, {
-  left: col * 244 + 1, right: col * 244 + 219, top: row * 76 + 23, bottom: row * 76 + 53,
-}]));
-const geometry = { rects, viewport: { width: 600, height: 520 }, gap: 24,
-  guides: { x: [-12, 232, 476], y: [0, 76, 152, 228, 304, 380, 456] } };
-const incoming = selectedSlot => WorkerFlow.draw(nodes, { ...geometry, selectedSlot }).paths.filter(path => path.target === 144);
-const paths = incoming(144);
-assert.equal(paths.length, 6);
-assert.equal(new Set(paths.map(path => path.color)).size, 6);
-assert.deepEqual(incoming(48).map(path => path.color).sort(), paths.map(path => path.color).sort());
+const destination = 168;
+items.push({ slotIndex: destination, coord: { col: 1, row: 3 }, worker: { name: 'Complete', disposition: 'done' } });
+const moved = WorkerFlow.project(items, [{ slot: destination, to_coord: { col: 2, row: 3 } }]);
+const pointsOf = path => [...path.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map(match => match.slice(1).map(Number));
 
-const lanes = [];
-const ports = [];
-for (const path of paths) {
-  assert.equal(path.kind, 'worker');
-  const points = [...path.d.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map(match => match.slice(1).map(Number));
-  assert.equal(points.length, 4);
-  assert.equal(points[1][0], points[2][0]);
-  assert.equal(points[3][0], rects.get(144).left);
-  lanes.push(points[1][0]);
-  ports.push(points[3][1]);
-}
-lanes.sort((a, b) => a - b);
-ports.sort((a, b) => a - b);
-for (let i = 1; i < lanes.length; i++) {
-  assert.ok(lanes[i] - lanes[i - 1] >= 3);
-  assert.ok(ports[i] - ports[i - 1] >= 4);
+for (const layout of [items, moved]) {
+  const nodes = WorkerFlow.resolve(layout, [{ key: 'done', label: 'Done' }]);
+  const rects = new Map(layout.map(({ slotIndex, coord: { col, row } }) => [slotIndex, {
+    left: col * 312 + 1, right: col * 312 + 287, top: row * 84 + 23, bottom: row * 84 + 54,
+  }]));
+  const geometry = { rects, viewport: { width: 1000, height: 600 }, gap: 24,
+    guides: { x: [-12, 300, 612, 924], y: [0, 84, 168, 252, 336, 420, 504] } };
+  const incoming = selectedSlot => WorkerFlow.draw(nodes, { ...geometry, selectedSlot }).paths
+    .filter(path => path.target === destination);
+  const paths = incoming(destination);
+  assert.equal(paths.length, 7);
+  assert.equal(new Set(paths.map(path => path.color)).size, 7);
+  assert.deepEqual(incoming(48).map(path => path.color).sort(), paths.map(path => path.color).sort());
+
+  const lanes = [];
+  const ports = [];
+  for (const path of paths) {
+    assert.equal(path.kind, 'worker');
+    const points = pointsOf(path.d);
+    assert.equal(points.length, 4, `Expected a shared route into ${GridGeometry.coordToCellRef(nodes.get(destination).coord)}`);
+    assert.equal(points[1][0], points[2][0]);
+    assert.equal(points[3][0], rects.get(destination).left);
+    assert.deepEqual(pointsOf(path.arrow)[1], points[3]);
+    lanes.push(points[1][0]);
+    ports.push(points[3][1]);
+  }
+  lanes.sort((a, b) => a - b);
+  ports.sort((a, b) => a - b);
+  for (let i = 1; i < lanes.length; i++) {
+    assert.ok(lanes[i] - lanes[i - 1] >= 3);
+    assert.ok(ports[i] - ports[i - 1] >= 3.5);
+  }
 }
 """)
 

@@ -253,18 +253,27 @@
     const groups = new Map();
     for (const link of links) {
       if (!link.sourceVisible || !link.targetVisible) continue;
-      // Sources in the next column or row can share this destination's gutter.
-      const side = link.direction ? OPPOSITE[link.direction] : Math.abs(link.dc) === 1
-        ? (link.dc > 0 ? 'left' : 'right')
-        : Math.abs(link.dr) === 1 ? (link.dr > 0 ? 'up' : 'down') : null;
-      if (!side) continue;
-      const key = `${link.targetSlot}-${side}`;
-      if (!groups.has(key)) groups.set(key, { side, links: [] });
-      groups.get(key).links.push(link);
+      // A named link can approach along either axis, even across empty
+      // columns or rows. A directional pass keeps its configured side.
+      const sides = link.direction ? [OPPOSITE[link.direction]] : [
+        link.dc && (link.dc > 0 ? 'left' : 'right'),
+        link.dr && (link.dr > 0 ? 'up' : 'down'),
+      ];
+      for (const side of sides) {
+        if (!side) continue;
+        const key = `${link.targetSlot}-${side}`;
+        if (!groups.has(key)) groups.set(key, { side, links: [] });
+        groups.get(key).links.push(link);
+      }
     }
 
     const paths = new Map();
-    for (const { side, links: incoming } of groups.values()) {
+    // Prefer the approach shared by the most sources. Diagonal sources can
+    // still use another side if the larger group had no clear path for them.
+    const approaches = Array.from(groups.values()).sort((a, b) =>
+      b.links.length - a.links.length || Math.abs(DIRECTIONS[b.side][0]) - Math.abs(DIRECTIONS[a.side][0]));
+    for (const { side, links: candidates } of approaches) {
+      const incoming = candidates.filter(link => !paths.has(link.key));
       if (incoming.length < 2) continue;
       const axis = side === 'left' || side === 'right' ? 0 : 1;
       const along = 1 - axis;
