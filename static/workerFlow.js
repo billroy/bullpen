@@ -6,6 +6,8 @@
   const VALUE_TRIGGER_TYPES = new Set(['ai', 'shell', 'notification']);
   const COMPARISON_OPERATORS = new Set(['<', '<=', '==', '>', '>=']);
   const CLEARANCE = 3;
+  const LABEL_HALF_HEIGHT = 8;
+  const LABEL_CLEARANCE = 2;
   const FAN_OUT = 4;
   const EXPANDED_FAN_OUT = 12;
   const PALETTE_SIZE = 12;
@@ -345,12 +347,48 @@
       }
     };
     const truncate = (label, n) => label.length > n ? `${label.slice(0, Math.max(1, n - 1))}…` : label;
-    const labelBounds = (x, y, width) => ({ left: x - width / 2, right: x + width / 2, top: y - 8, bottom: y + 8 });
+    const labelBounds = (x, y, width) => ({
+      left: x - width / 2, right: x + width / 2, top: y - LABEL_HALF_HEIGHT, bottom: y + LABEL_HALF_HEIGHT,
+    });
     const labelFits = rect => {
       if (rect.left < 0 || rect.right > viewport.width || rect.top < 0 || rect.bottom > viewport.height) return false;
-      const overlaps = box => rect.left < box.right + 2 && rect.right > box.left - 2 && rect.top < box.bottom + 2 && rect.bottom > box.top - 2;
+      const overlaps = box => rect.left < box.right + LABEL_CLEARANCE && rect.right > box.left - LABEL_CLEARANCE &&
+        rect.top < box.bottom + LABEL_CLEARANCE && rect.bottom > box.top - LABEL_CLEARANCE;
       return !reservedLabels.some(overlaps) && !segments.some(overlaps);
     };
+
+    function slideHorizontalLabel(ax, bx, y, width) {
+      const halfWidth = width / 2;
+      const min = Math.max(halfWidth, Math.min(ax, bx) + halfWidth + 4);
+      const max = Math.min(viewport.width - halfWidth, Math.max(ax, bx) - halfWidth - 4);
+      if (min > max || y - LABEL_HALF_HEIGHT < 0 || y + LABEL_HALF_HEIGHT > viewport.height) return null;
+
+      // Project each obstacle into the range of label centers it blocks.
+      const padX = halfWidth + LABEL_CLEARANCE;
+      const padY = LABEL_HALF_HEIGHT + LABEL_CLEARANCE;
+      const blocked = [];
+      for (const boxes of [reservedLabels, segments]) {
+        for (const box of boxes) {
+          if (y - padY >= box.bottom || y + padY <= box.top) continue;
+          const left = box.left - padX;
+          const right = box.right + padX;
+          if (left < max && right > min) blocked.push([left, right]);
+        }
+      }
+      blocked.sort((a, b) => a[0] - b[0]);
+      const center = Math.max(min, Math.min(max, (ax + bx) / 2));
+      let right = center;
+      for (const [start, end] of blocked) {
+        if (start < right && right < end) right = end;
+      }
+      let left = center;
+      for (let i = blocked.length - 1; i >= 0; i--) {
+        const [start, end] = blocked[i];
+        if (start < left && left < end) left = start;
+      }
+      if (left >= min && (right > max || center - left <= right - center)) return left;
+      return right <= max ? right : null;
+    }
 
     function labelOnPath(points, fullText) {
       const text = truncate(fullText, 24);
@@ -361,8 +399,11 @@
         if (Math.abs(bx - ax) < width + 8 && Math.abs(by - ay) < 24) continue;
         const x = (ax + bx) / 2;
         const y = (ay + by) / 2;
-        const rect = labelBounds(x, y, width);
-        if (labelFits(rect)) return { x, y, width, text };
+        if (labelFits(labelBounds(x, y, width))) return { x, y, width, text };
+        if (ay === by) {
+          const shiftedX = slideHorizontalLabel(ax, bx, y, width);
+          if (shiftedX !== null) return { x: shiftedX, y, width, text };
+        }
       }
       return null;
     }

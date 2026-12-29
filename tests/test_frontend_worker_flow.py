@@ -241,6 +241,61 @@ assert.match(offscreen.labels.find(label => label.key === trigger.key).text, /Ne
 """)
 
 
+def test_worker_flow_keeps_labeled_diagonal_trigger_in_the_row_gutter():
+    _check_node(r"""
+const assert = require('node:assert/strict');
+global.window = global;
+require('./static/gridGeometry.js');
+require('./static/workerFlow.js');
+
+const player = name => ({
+  name, activation: 'on_value_change', value_trigger_ref: 'Round', disposition: 'done',
+});
+const items = [
+  [0, 0, { name: 'Start', disposition: 'review' }],
+  [0, 2, player('Player A')],
+  [1, 2, player('Player B')],
+  [2, 1, { ...player('Scorer'), value_trigger_ref: 'Move',
+    value_trigger_condition_operator: '>=', value_trigger_condition_value: '2' }],
+  [0, 1, { name: 'Round', type: 'value' }],
+  [1, 1, { name: 'Move', type: 'value' }],
+  [0, 3, { name: 'Player A Move', type: 'value' }],
+  [1, 3, { name: 'Player B Move', type: 'value' }],
+].map(([col, row, worker], slotIndex) => ({ coord: { col, row }, worker, slotIndex }));
+const nodes = WorkerFlow.resolve(items, [{ key: 'done', label: 'Done' }, { key: 'review', label: 'Review' }]);
+const rects = new Map(items.map(({ slotIndex, coord: { col, row } }) => {
+  const left = 24 + col * 244;
+  const top = 27 + row * 152;
+  return [slotIndex, { left, right: left + 218, top, bottom: top + 106 }];
+}));
+const { paths, labels } = WorkerFlow.draw(nodes, {
+  rects, viewport: { width: 752, height: 613 }, gap: 24,
+  guides: { x: [11, 255, 499, 743], y: [4, 156, 308, 460] },
+});
+const pointsOf = path => [...path.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map(match => match.slice(1).map(Number));
+const diagonal = paths.find(path => path.source === 4 && path.target === 2);
+const points = pointsOf(diagonal.d);
+const [startX, startY] = points[0];
+const [endX, endY] = points.at(-1);
+assert.equal(startY, rects.get(4).bottom);
+assert.equal(endY, rects.get(2).top);
+assert.deepEqual(pointsOf(diagonal.arrow)[1], points.at(-1));
+for (let i = 1; i < points.length; i++) {
+  assert.ok(points[i][0] >= points[i - 1][0], `Connector backtracks: ${diagonal.d}`);
+  assert.ok(points[i][1] >= points[i - 1][1], `Connector leaves the row gutter: ${diagonal.d}`);
+}
+const label = labels.find(label => label.key === diagonal.key);
+assert.equal(label.text, 'On write');
+assert.ok(label.x - label.width / 2 > startX);
+assert.ok(label.x + label.width / 2 < endX);
+assert.ok(points.some(([x, y], i) => i > 0 && y === label.y && points[i - 1][1] === y &&
+  points[i - 1][0] <= label.x - label.width / 2 && x >= label.x + label.width / 2));
+const crossing = paths.find(path => path.source === 4 && path.target === 1);
+const crossingX = pointsOf(crossing.d)[1][0];
+assert.ok(Math.abs(label.x - crossingX) >= label.width / 2 + 2);
+""")
+
+
 def test_worker_flow_previews_moves_and_resizes(tmp_path):
     from tests.test_frontend_add_worker_dialog_playwright import (
         _free_port, _start_server, _wait_for_server, expect, sync_playwright,
