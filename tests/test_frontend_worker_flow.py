@@ -163,6 +163,76 @@ for (let i = 1; i < lanes.length; i++) {
 """)
 
 
+def test_worker_flow_resolves_and_labels_value_triggers():
+    _check_node(r"""
+const assert = require('node:assert/strict');
+global.window = global;
+require('./static/gridGeometry.js');
+require('./static/workerFlow.js');
+
+const item = (slotIndex, col, row, worker) => ({ slotIndex, coord: { col, row }, worker });
+const watcher = (scope, ref, operator, value, type = 'ai') => ({
+  type, activation: 'on_value_change', disposition: 'done',
+  value_trigger_scope: scope, value_trigger_ref: ref,
+  value_trigger_condition_operator: operator, value_trigger_condition_value: value,
+});
+const items = [
+  item(0, 0, 0, { type: 'value', name: 'Straße', value: 2 }),
+  item(1, 1, 0, watcher('name', ' STRASSE ', '>=', '10')),
+  item(2, 0, 1, { type: 'value' }),
+  item(3, 1, 1, watcher('coord', 'a2', 'contains', 'ready', 'shell')),
+  item(4, 2, 1, { ...watcher('any', '', 'any', '', 'notification'), value_trigger_fire_on_noop: false }),
+  item(5, 3, 0, watcher('coord', 'B1', 'any', '')),
+  item(6, 3, 1, watcher('any', '', 'any', '', 'service')),
+];
+const columns = [{ key: 'done', label: 'Done' }];
+const nodes = WorkerFlow.resolve(items, columns);
+assert.deepEqual(nodes.get(1).valueTrigger.sources, [0]);
+assert.deepEqual(nodes.get(2).routes, []);
+assert.deepEqual(nodes.get(3).valueTrigger.sources, [2]);
+assert.deepEqual(nodes.get(4).valueTrigger.sources, [0, 2]);
+assert.equal(nodes.get(4).valueTrigger.label, 'On change');
+assert.deepEqual(nodes.get(5).valueTrigger.sources, []);
+assert.match(nodes.get(5).valueTrigger.issue, /Value cell B1 is missing/);
+assert.equal(nodes.get(6).valueTrigger, undefined);
+
+const moved = WorkerFlow.resolve(WorkerFlow.project(items, [
+  { slot: 0, to_coord: { col: 0, row: 2 } },
+  { slot: 2, to_coord: { col: 99000, row: 1 } },
+]), columns);
+assert.deepEqual(moved.get(1).valueTrigger.sources, [0]);
+assert.deepEqual(moved.get(3).valueTrigger.sources, []);
+assert.deepEqual(moved.get(4).valueTrigger.sources, [0, 2]);
+
+const rects = new Map(items.map(({ slotIndex, coord: { col, row } }) => [slotIndex, {
+  left: col * 244 + 1, right: col * 244 + 219, top: row * 76 + 23, bottom: row * 76 + 53,
+}]));
+const geometry = {
+  rects, viewport: { width: 1000, height: 240 }, gap: 24, selectedSlot: 1,
+  guides: { x: [-12, 232, 476, 720], y: [0, 76, 152] },
+};
+const drawing = WorkerFlow.draw(nodes, geometry);
+const trigger = drawing.paths.find(path => path.source === 0 && path.target === 1);
+assert.equal(trigger.kind, 'value-trigger');
+assert.ok(trigger.active);
+const endpoints = [...trigger.d.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)].map(match => match.slice(1).map(Number));
+const onCard = ([x, y], { left, right, top, bottom }) =>
+  (x === left || x === right) && y >= top && y <= bottom ||
+  (y === top || y === bottom) && x >= left && x <= right;
+assert.ok(onCard(endpoints[0], rects.get(0)));
+assert.ok(onCard(endpoints.at(-1), rects.get(1)));
+assert.ok(trigger.arrow.includes(`L${endpoints.at(-1).join(' ')}L`));
+assert.equal(drawing.labels.find(label => label.key === trigger.key).text, 'New value >= 10');
+assert.equal(drawing.labels.find(label => label.source === 2 && label.target === 3).text, 'Contains "ready"');
+assert.equal(drawing.paths.filter(path => path.target === 4).length, 2);
+
+const offscreen = WorkerFlow.draw(nodes, { ...geometry, rects: new Map([[1, rects.get(1)]]) });
+const continuation = offscreen.paths.find(path => path.key === trigger.key);
+assert.equal(continuation.kind, 'value-trigger');
+assert.match(offscreen.labels.find(label => label.key === trigger.key).text, /New value >= 10/);
+""")
+
+
 def test_worker_flow_previews_moves_and_resizes(tmp_path):
     from tests.test_frontend_add_worker_dialog_playwright import (
         _free_port, _start_server, _wait_for_server, expect, sync_playwright,
@@ -176,7 +246,11 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
         {"name": "Reviewer", "col": 1, "row": 0, "disposition": "review"},
         {"name": "Dispatcher", "col": 1, "row": 1, "disposition": "pass:random", "activation": "on_queue", "watch_column": "review"},
         {"name": "Luis", "col": 2, "row": 0, "disposition": "worker: Reviewer"},
-        {"name": "Isolated", "col": 3, "row": 3, "disposition": "done", "paused": True},
+        {
+            "name": "Isolated", "col": 3, "row": 3, "disposition": "done", "paused": True,
+            "activation": "on_value_change", "value_trigger_scope": "name", "value_trigger_ref": "Value",
+            "value_trigger_condition_operator": "contains", "value_trigger_condition_value": "example",
+        },
         {"name": "Value", "col": 0, "row": 4, "type": "value", "value": "sample"},
     ]})
     write_json(os.path.join(bullpen, "config.json"), {
@@ -343,6 +417,18 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                 expect(link).to_have_count(1)
                 expect(isolated).to_have_attribute("aria-label", origin)
                 expect(page.locator(".flow-output-handle.connect-handle-active")).to_have_count(0)
+
+                trigger = page.locator('.worker-flow-path.worker-flow-value-trigger[data-source-slot="5"][data-target-slot="4"]')
+                trigger_label = page.locator('.worker-flow-label.worker-flow-value-trigger[data-source-slot="5"][data-target-slot="4"]')
+                expect(trigger).to_have_count(1)
+                expect(trigger_label).to_have_text('Contains "example"')
+                isolated.hover(position={"x": 40, "y": 45})
+                isolated.get_by_title("Actions").click()
+                page.get_by_role("button", name="Edit", exact=True).click()
+                page.locator(".worker-run-settings-summary").click()
+                page.locator(".value-trigger-comparison input").fill("sample")
+                page.get_by_role("button", name="Save", exact=True).click()
+                expect(trigger_label).to_have_text('Contains "sample"')
 
                 page.get_by_role("button", name="Small Rows").click()
                 expect(isolated).to_have_class(re.compile("worker-card--small"))

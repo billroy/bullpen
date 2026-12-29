@@ -3,6 +3,8 @@
   const SIDES = Object.keys(DIRECTIONS);
   const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' };
   const TICKET_TYPES = new Set(['ai', 'shell', 'service', 'marker', 'notification']);
+  const VALUE_TRIGGER_TYPES = new Set(['ai', 'shell', 'notification']);
+  const COMPARISON_OPERATORS = new Set(['<', '<=', '==', '>', '>=']);
   const CLEARANCE = 3;
   const FAN_OUT = 4;
   const EXPANDED_FAN_OUT = 12;
@@ -46,17 +48,27 @@
     });
   }
 
+  function valueTriggerLabel(worker) {
+    const operator = worker.value_trigger_condition_operator;
+    const value = String(worker.value_trigger_condition_value ?? '').trim();
+    if (operator === 'contains') return `Contains ${JSON.stringify(value)}`;
+    if (COMPARISON_OPERATORS.has(operator)) return `New value ${operator} ${value || '""'}`;
+    return worker.value_trigger_fire_on_noop === false ? 'On change' : 'On write';
+  }
+
   function resolve(items, columns) {
     const nodes = new Map();
     const byName = new Map();
     const byCoord = new Map();
+    const valuesByName = new Map();
+    const valueSlots = [];
     const eligible = [];
     const columnsByKey = new Map(columns.map(({ key, label, color }) => [key, { label: label || key, columnColor: color || undefined }]));
     const ordered = items.slice().sort((a, b) => (a.routeOrder ?? a.slotIndex) - (b.routeOrder ?? b.slotIndex));
     for (const { worker, coord, slotIndex } of ordered) {
       const type = workerType(worker);
       const name = worker.name || `Worker ${slotIndex + 1}`;
-      const node = { slot: slotIndex, coord, name, accepts: TICKET_TYPES.has(type), routes: [] };
+      const node = { slot: slotIndex, coord, name, accepts: TICKET_TYPES.has(type), isValue: type === 'value', routes: [] };
       node.output = String(worker.disposition ?? 'review');
       if (type === 'marker' || type === 'notification') node.output = node.output.trim();
       node.markerWithoutOutput = type === 'marker' && !node.output;
@@ -66,6 +78,12 @@
       const normalized = normalizeName(name);
       if (!byName.has(normalized)) byName.set(normalized, []);
       byName.get(normalized).push(node);
+      if (node.isValue) {
+        valueSlots.push(slotIndex);
+        const valueName = normalizeName(worker.name);
+        if (!valuesByName.has(valueName)) valuesByName.set(valueName, []);
+        valuesByName.get(valueName).push(slotIndex);
+      }
       if (node.accepts) eligible.push(node);
       if (node.accepts && worker.activation === 'on_queue') {
         const key = worker.watch_column;
@@ -74,6 +92,25 @@
           ? { kind: 'input', ...column }
           : { kind: 'input', label: key || 'Ticket column', issue: key ? 'Watched column is missing' : 'Choose a watched column' });
       }
+    }
+
+    for (const { worker, slotIndex } of ordered) {
+      if (worker.activation !== 'on_value_change' || !VALUE_TRIGGER_TYPES.has(workerType(worker))) continue;
+      const scope = worker.value_trigger_scope || 'name';
+      const ref = String(worker.value_trigger_ref || '').trim();
+      let sources = [];
+      if (scope === 'any') {
+        sources = valueSlots;
+      } else if (scope === 'coord') {
+        const coord = GridGeometry.parseCellRef(ref);
+        const source = coord && byCoord.get(GridGeometry.coordKey(coord.col, coord.row));
+        if (source?.isValue) sources = [source.slot];
+      } else if (ref) {
+        sources = valuesByName.get(normalizeName(ref)) || [];
+      }
+      const issue = sources.length ? '' : scope === 'any' ? 'No Value cells in the grid'
+        : ref ? `Value cell ${ref} is missing` : 'Choose a Value cell';
+      nodes.get(slotIndex).valueTrigger = { scope, sources, label: valueTriggerLabel(worker), issue };
     }
 
     for (const node of eligible) {
@@ -174,7 +211,7 @@
     return true;
   }
 
-  function workerPath(source, target, direction, lane, gap, guides, obstacles) {
+  function workerPath(source, target, direction, lane, gap, guides, obstacles, placeLabel) {
     const distance = gap / 2 + lane / 3;
     const routingPairs = direction ? [[direction, OPPOSITE[direction]]] : SIDES.flatMap(a => SIDES.map(b => [a, b]));
     const self = source === target;
@@ -201,8 +238,11 @@
           length += Math.abs(points[i][0] - points[i - 1][0]) + Math.abs(points[i][1] - points[i - 1][1]);
         }
         const score = length + turns.length * 5;
-        if (score >= cost || !clearPath(points, obstacles, source, target)) continue;
-        best = points;
+        if ((!placeLabel || best?.label) && score >= cost) continue;
+        if (!clearPath(points, obstacles, source, target)) continue;
+        const label = placeLabel?.(points);
+        if (!label && (best?.label || score >= cost)) continue;
+        best = { points, label };
         cost = score;
       }
     }
@@ -296,6 +336,27 @@
       }
     };
     const truncate = (label, n) => label.length > n ? `${label.slice(0, Math.max(1, n - 1))}…` : label;
+    const labelBounds = (x, y, width) => ({ left: x - width / 2, right: x + width / 2, top: y - 8, bottom: y + 8 });
+    const labelFits = rect => {
+      if (rect.left < 0 || rect.right > viewport.width || rect.top < 0 || rect.bottom > viewport.height) return false;
+      const overlaps = box => rect.left < box.right + 2 && rect.right > box.left - 2 && rect.top < box.bottom + 2 && rect.bottom > box.top - 2;
+      return !reservedLabels.some(overlaps) && !segments.some(overlaps);
+    };
+
+    function labelOnPath(points, fullText) {
+      const text = truncate(fullText, 24);
+      const width = text.length * 6.5 + 13;
+      for (let i = 1; i < points.length; i++) {
+        const [ax, ay] = points[i - 1];
+        const [bx, by] = points[i];
+        if (Math.abs(bx - ax) < width + 8 && Math.abs(by - ay) < 24) continue;
+        const x = (ax + bx) / 2;
+        const y = (ay + by) / 2;
+        const rect = labelBounds(x, y, width);
+        if (labelFits(rect)) return { x, y, width, text };
+      }
+      return null;
+    }
 
     function stub({ key, from, slot, target = null, kind, label, columnColor, reverse = false, lane = 0, preferred = [], fixedSide = null }) {
       const sides = fixedSide ? [fixedSide] : [...new Set([...preferred, 'down', 'up', 'right', 'left'])];
@@ -310,11 +371,9 @@
           const width = text.length * 6.5 + 13 + (queue && !short ? 10 : 0);
           const x = side === 'right' ? anchor[0] + width / 2 : side === 'left' ? anchor[0] - width / 2 : anchor[0];
           const y = anchor[1];
-          const rect = { left: x - width / 2, right: x + width / 2, top: y - 8, bottom: y + 8 };
+          const rect = labelBounds(x, y, width);
           const points = [start, (side === 'down' || side === 'up') ? offset(anchor, OPPOSITE[side], 7) : anchor];
-          if (rect.left < 0 || rect.right > viewport.width || rect.top < 0 || rect.bottom > viewport.height) continue;
-          const overlaps = box => rect.left < box.right + 2 && rect.right > box.left - 2 && rect.top < box.bottom + 2 && rect.bottom > box.top - 2;
-          if (reservedLabels.some(overlaps) || segments.some(overlaps)) continue;
+          if (!labelFits(rect)) continue;
           if (!clearPath(points, reservedLabels, from, null)) continue;
           reservedLabels.push(rect);
           addPath(key, slot, target, kind, points, { reverse, columnColor });
@@ -381,16 +440,53 @@
       }
     }
 
+    const visibleValues = order.filter(node => node.isValue && visible(rects.get(node.slot))).map(node => node.slot);
+    for (const node of order) {
+      const trigger = node.valueTrigger;
+      if (!trigger) continue;
+      const targetSlot = node.slot;
+      const to = rects.get(targetSlot);
+      const targetVisible = visible(to);
+      // Any Value can cover the whole grid. Draw from the visible sources and
+      // use a single input endpoint when all of them are outside the viewport.
+      const sources = trigger.scope === 'any' ? visibleValues : trigger.sources;
+      if (!sources.length && targetVisible) {
+        stubs.push({ key: `${targetSlot}-value-input`, slot: targetSlot, from: to,
+          kind: trigger.issue ? 'warning' : 'value-trigger',
+          label: `${trigger.issue ? '!' : 'Any Value ·'} ${trigger.label}`, reverse: true, preferred: ['up'] });
+      }
+      for (const slot of sources) {
+        if (links.length >= edgeBudget) break;
+        const from = rects.get(slot);
+        const sourceVisible = visible(from);
+        if (!sourceVisible && !targetVisible) continue;
+        const source = nodes.get(slot);
+        links.push({ key: `${slot}-value-trigger-${targetSlot}`, slot, targetSlot, from, to,
+          sourceVisible, targetVisible, kind: 'value-trigger', condition: trigger.label,
+          dc: node.coord.col - source.coord.col, dr: node.coord.row - source.coord.row });
+      }
+    }
+
     const fanIn = sharedGutterPaths(links, reservedLabels);
     for (const link of links) {
-      const { key, slot, targetSlot, kind, from, to, sourceVisible, targetVisible, dc, dr, direction } = link;
+      const { key, slot, targetSlot, kind, from, to, sourceVisible, targetVisible, dc, dr, direction, condition } = link;
       const lane = edgeLane(slot, targetSlot);
       if (sourceVisible && targetVisible) {
         const planned = fanIn.get(key);
-        const points = planned?.points || workerPath(from, to, direction, lane, gap, guides, reservedLabels) ||
-          (direction && workerPath(from, to, null, lane, gap, guides, reservedLabels));
-        if (points) {
-          addPath(key, slot, targetSlot, kind, points, { wing: planned?.wing });
+        const placeLabel = condition ? points => labelOnPath(points, condition) : null;
+        const plannedLabel = planned && placeLabel?.(planned.points);
+        const usePlan = planned && (!placeLabel ||
+          (plannedLabel && clearPath(planned.points, reservedLabels, from, to)));
+        const route = usePlan ? { ...planned, label: plannedLabel }
+          : workerPath(from, to, direction, lane, gap, guides, reservedLabels, placeLabel) ||
+            (direction && workerPath(from, to, null, lane, gap, guides, reservedLabels));
+        if (route) {
+          if (route.label) {
+            const { x, y, width } = route.label;
+            reservedLabels.push(labelBounds(x, y, width));
+            labels.push({ key, source: slot, target: targetSlot, kind, ...route.label });
+          }
+          addPath(key, slot, targetSlot, kind, route.points, { wing: route.wing });
           continue;
         }
       }
@@ -398,14 +494,16 @@
       const vertical = dr < 0 ? 'up' : 'down';
       const sides = Math.abs(dc) >= Math.abs(dr) ? [horizontal, vertical] : [vertical, horizontal];
       const other = nodes.get(sourceVisible ? targetSlot : slot);
-      stubs.push({ key, slot, target: targetSlot, from: sourceVisible ? from : to, kind: kind === 'random' ? 'random' : 'continuation',
-        label: `… ${GridGeometry.coordToCellRef(other.coord)} ${other.name}`, reverse: !sourceVisible, lane,
+      stubs.push({ key, slot, target: targetSlot, from: sourceVisible ? from : to,
+        kind: kind === 'random' || condition ? kind : 'continuation',
+        label: condition ? `… ${condition}` : `… ${GridGeometry.coordToCellRef(other.coord)} ${other.name}`, reverse: !sourceVisible, lane,
         preferred: sourceVisible ? sides : sides.map(side => OPPOSITE[side]) });
     }
     for (const terminal of stubs) stub(terminal);
 
     for (const graphic of [...paths, ...labels]) {
-      graphic.color = nodes.get(graphic.source).color;
+      const colorSlot = graphic.kind === 'value-trigger' ? graphic.target ?? graphic.source : graphic.source;
+      graphic.color = nodes.get(colorSlot).color;
       graphic.active = selectedSlot != null && (graphic.source === selectedSlot || graphic.target === selectedSlot);
     }
     paths.sort((a, b) => Number(a.active) - Number(b.active));

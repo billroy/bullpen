@@ -190,6 +190,7 @@ const BullpenTab = {
             <g v-for="label in flowDrawing.labels" :key="label.key" class="worker-flow-label"
                :class="['worker-flow-' + label.kind, 'worker-flow-color-' + label.color, { 'is-active': label.active }]"
                :style="{ '--flow-column-color': label.columnColor }"
+               :data-source-slot="label.source" :data-target-slot="label.target"
                :transform="'translate(' + label.x + ' ' + label.y + ')'">
               <rect :x="-label.width / 2" y="-8" :width="label.width" height="16" rx="4" />
               <text text-anchor="middle" dominant-baseline="central"><tspan v-if="label.queue">▤ </tspan>{{ label.text }}</text>
@@ -319,7 +320,7 @@ const BullpenTab = {
           <summary>Connections<span v-if="flowSelectedNode"> · {{ flowSelectedNode.name }}</span></summary>
           <div class="worker-flow-details-body">
             <p v-if="!flowSelectedNode">Select a worker to inspect its routes.</p>
-            <p v-else-if="!flowDetails.length">No configured ticket connections.</p>
+            <p v-else-if="!flowDetails.length">No configured connections.</p>
             <p v-if="flowSelectedNode?.markerWithoutOutput">Set a Marker output to let it run a ticket.</p>
             <ul v-if="flowDetails.length">
               <li v-for="detail in flowDetails" :key="detail.key">
@@ -628,7 +629,11 @@ const BullpenTab = {
       if (!this.flowMode) return null;
       const columns = this.config?.columns || [];
       const signature = JSON.stringify([
-        this.flowItems.map(({ slotIndex, coord, routeOrder, worker }) => [slotIndex, coord.col, coord.row, routeOrder, worker.name, worker.type, worker.activation, worker.watch_column, worker.disposition]),
+        this.flowItems.map(({ slotIndex, coord, routeOrder, worker }) => [
+          slotIndex, coord.col, coord.row, routeOrder, worker.name, worker.type, worker.activation, worker.watch_column, worker.disposition,
+          worker.value_trigger_scope, worker.value_trigger_ref, worker.value_trigger_condition_operator,
+          worker.value_trigger_condition_value, worker.value_trigger_fire_on_noop,
+        ]),
         columns.map(column => [column.key, column.label, column.color]),
       ]);
       if (this._flowTopology?.signature !== signature) {
@@ -652,10 +657,23 @@ const BullpenTab = {
         const count = route.kind === 'random' ? ` · ${targets.length} possible destinations${shown}` : '';
         return { key: route.kind, heading: `${direction} · ${route.label}${count}`, issue: route.issue, workers: targets.map(slot => this.flowNodes.get(slot)) };
       });
+      if (node.valueTrigger) {
+        const { scope, sources, label, issue } = node.valueTrigger;
+        outgoing.push({
+          key: 'value-trigger',
+          heading: `${scope === 'any' ? 'From Any Value' : 'From Value cell'} · ${label}`,
+          issue,
+          workers: sources.map(slot => this.flowNodes.get(slot)),
+        });
+      }
       for (const source of this.flowNodes.values()) {
         if (source === node) continue;
         const incoming = source.routes.find(route => route.targets?.includes(node.slot));
         if (incoming) outgoing.push({ key: `from-${source.slot}`, heading: `Incoming · ${incoming.label}`, issue: incoming.issue, workers: [source] });
+        const trigger = source.valueTrigger;
+        if (node.isValue && (trigger?.scope === 'any' || trigger?.sources.includes(node.slot))) {
+          outgoing.push({ key: `triggers-${source.slot}`, heading: `Triggers worker · ${trigger.label}`, workers: [source] });
+        }
       }
       return outgoing;
     },

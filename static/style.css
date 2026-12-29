@@ -3105,6 +3105,7 @@ body.worker-singleton-dragging * {
 
 .worker-flow-path.is-active path { stroke-width: 2.8; }
 .worker-flow-random .worker-flow-line { stroke-dasharray: 5 4; }
+.worker-flow-value-trigger .worker-flow-line { stroke-dasharray: 7 3 2 3; }
 .worker-flow-continuation .worker-flow-line { stroke-dasharray: 2 3; }
 .worker-flow-warning { --flow-stroke: var(--status-error, #c85746); }
 
