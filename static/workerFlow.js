@@ -330,7 +330,10 @@
     const stubs = [];
     const segments = [];
     const boxes = Array.from(rects.values());
-    const visible = rect => rect && rect.right > 0 && rect.left < viewport.width && rect.bottom > 0 && rect.top < viewport.height;
+    const { left: viewLeft = 0, top: viewTop = 0, width, height } = viewport;
+    const viewRight = viewLeft + width;
+    const viewBottom = viewTop + height;
+    const visible = rect => rect && rect.right > viewLeft && rect.left < viewRight && rect.bottom > viewTop && rect.top < viewBottom;
     const reservedLabels = boxes.slice();
     const edgeBudget = 320;
     const edgeLane = (from, to) => {
@@ -339,7 +342,8 @@
       return (from <= to ? -1 : 1) * (4 + (low * 3 + high) % 5);
     };
     const addPath = (key, source, target, kind, points, { reverse = false, wing, columnColor } = {}) => {
-      paths.push({ key, source, target, kind, columnColor, d: pathData(points), arrow: arrowPath(points, reverse, wing) });
+      const viewportPoints = points.map(([x, y]) => [x - viewLeft, y - viewTop]);
+      paths.push({ key, source, target, kind, columnColor, d: pathData(viewportPoints), arrow: arrowPath(viewportPoints, reverse, wing) });
       for (let i = 1; i < points.length; i++) {
         const [ax, ay] = points[i - 1];
         const [bx, by] = points[i];
@@ -351,7 +355,7 @@
       left: x - width / 2, right: x + width / 2, top: y - LABEL_HALF_HEIGHT, bottom: y + LABEL_HALF_HEIGHT,
     });
     const labelFits = rect => {
-      if (rect.left < 0 || rect.right > viewport.width || rect.top < 0 || rect.bottom > viewport.height) return false;
+      if (rect.left < viewLeft || rect.right > viewRight || rect.top < viewTop || rect.bottom > viewBottom) return false;
       const overlaps = box => rect.left < box.right + LABEL_CLEARANCE && rect.right > box.left - LABEL_CLEARANCE &&
         rect.top < box.bottom + LABEL_CLEARANCE && rect.bottom > box.top - LABEL_CLEARANCE;
       return !reservedLabels.some(overlaps) && !segments.some(overlaps);
@@ -359,9 +363,9 @@
 
     function slideHorizontalLabel(ax, bx, y, width) {
       const halfWidth = width / 2;
-      const min = Math.max(halfWidth, Math.min(ax, bx) + halfWidth + 4);
-      const max = Math.min(viewport.width - halfWidth, Math.max(ax, bx) - halfWidth - 4);
-      if (min > max || y - LABEL_HALF_HEIGHT < 0 || y + LABEL_HALF_HEIGHT > viewport.height) return null;
+      const min = Math.max(viewLeft + halfWidth, Math.min(ax, bx) + halfWidth + 4);
+      const max = Math.min(viewRight - halfWidth, Math.max(ax, bx) - halfWidth - 4);
+      if (min > max || y - LABEL_HALF_HEIGHT < viewTop || y + LABEL_HALF_HEIGHT > viewBottom) return null;
 
       // Project each obstacle into the range of label centers it blocks.
       const padX = halfWidth + LABEL_CLEARANCE;
@@ -435,7 +439,7 @@
       for (const side of sides) {
         const start = port(from, side, lane);
         const end = offset(start, side, 9);
-        if (end[0] < 0 || end[0] > viewport.width || end[1] < 0 || end[1] > viewport.height) continue;
+        if (end[0] < viewLeft || end[0] > viewRight || end[1] < viewTop || end[1] > viewBottom) continue;
         if (!clearPath([start, end], reservedLabels, from, null)) continue;
         addPath(key, slot, target, kind, [start, end], { reverse, columnColor });
         return;
@@ -557,7 +561,7 @@
       graphic.active = selectedSlot != null && (graphic.source === selectedSlot || graphic.target === selectedSlot);
     }
     paths.sort((a, b) => Number(a.active) - Number(b.active));
-    return { paths, labels };
+    return { paths, labels: labels.map(label => ({ ...label, x: label.x - viewLeft, y: label.y - viewTop })) };
   }
 
   window.WorkerFlow = { acceptsTickets, namedDispositionForSlot, project, resolve, draw, FAN_OUT };

@@ -171,6 +171,42 @@ for (const layout of [items, moved]) {
 """)
 
 
+def test_worker_flow_keeps_symmetric_fan_in_stable_during_fractional_pans():
+    _check_node(r"""
+const assert = require('node:assert/strict');
+global.window = global;
+require('./static/gridGeometry.js');
+require('./static/workerFlow.js');
+
+// Compact rows with two sources equally far above and below the destination.
+const items = [
+  { slotIndex: 4, coord: { col: 2, row: 3 }, worker: { name: 'Complete', disposition: 'review' } },
+  { slotIndex: 12, coord: { col: 0, row: 4 }, worker: { name: 'Lower', disposition: 'worker:Complete' } },
+  { slotIndex: 16, coord: { col: 0, row: 2 }, worker: { name: 'Upper', disposition: 'worker:Complete' } },
+];
+const nodes = WorkerFlow.resolve(items, [{ key: 'review', label: 'Review' }]);
+const rects = new Map(items.map(({ slotIndex, coord: { col, row } }) => [slotIndex, {
+  left: col * 304 + 1, right: col * 304 + 279, top: row * 78 + 23, bottom: row * 78 + 55,
+}]));
+const guides = { x: [-12, 292, 596, 900], y: [0, 78, 156, 234, 312, 390] };
+const drawAt = (left, top) => WorkerFlow.draw(nodes, {
+  rects, guides, gap: 24, viewport: { left, top, width: 1000, height: 450 },
+});
+const geometryAt = (left, top) => new Map(drawAt(left, top).paths.map(({ key, d, arrow }) => {
+  const gridPoints = data => [...data.matchAll(/[ML]([^ ]+) ([^ML]+)/g)].map(([, x, y]) =>
+    [(Number(x) + left).toFixed(6), (Number(y) + top).toFixed(6)]);
+  return [key, [gridPoints(d), gridPoints(arrow)]];
+}));
+
+const baseline = geometryAt(0, 12);
+assert.equal(baseline.size, 3);
+assert.notEqual(baseline.get('12-4')[0][1][0], baseline.get('16-4')[0][1][0]);
+assert.deepEqual(geometryAt(0, 12.15), baseline);
+assert.deepEqual(geometryAt(0.25, 12.2), baseline);
+assert.equal(drawAt(0, 212).paths.find(path => path.key === '16-4').kind, 'continuation');
+""")
+
+
 def test_worker_flow_resolves_and_labels_value_triggers():
     _check_node(r"""
 const assert = require('node:assert/strict');
@@ -374,6 +410,28 @@ def test_worker_flow_previews_moves_and_resizes(tmp_path):
                     assert output_box["y"] + output_box["height"] < queue_input.bounding_box()["y"]
 
                 assert_centered_queue_labels()
+
+                # Cards and connectors must move in the same render after each wheel event.
+                shifts = path.evaluate("""async line => {
+                    const viewport = line.closest('.worker-grid-viewport');
+                    const card = viewport.querySelector('.worker-card[aria-label^="Worker Intake at "]');
+                    const label = viewport.querySelector('.worker-flow-label.worker-flow-input[data-source-slot="2"]');
+                    const positions = () => [
+                        card.getBoundingClientRect().top,
+                        line.getPointAtLength(0).y,
+                        label.getBoundingClientRect().top,
+                    ];
+                    const shifts = [];
+                    for (const deltaY of [11.5, 7.25, -8.75, -10]) {
+                        const before = positions();
+                        viewport.dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true }));
+                        await Vue.nextTick();
+                        shifts.push(positions().map((position, index) => position - before[index]));
+                    }
+                    return shifts;
+                }""")
+                for movement, expected in zip(shifts, [-11.5, -7.25, 8.75, 10], strict=True):
+                    assert movement == pytest.approx([expected] * 3)
 
                 expect(queue_input).to_have_css("stroke", "rgb(245, 158, 11)")
                 expect(queue_output).to_have_css("stroke", "rgb(245, 158, 11)")

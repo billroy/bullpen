@@ -111,7 +111,6 @@ const BullpenTab = {
       flowWorkspaces: loadWorkerGridFlowWorkspaces(),
       flowDragTarget: null,
       flowPendingMove: null,
-      flowDrawing: { paths: [], labels: [] },
     };
   },
   template: `
@@ -685,28 +684,41 @@ const BullpenTab = {
     },
     flowDrawingInput() {
       if (!this.flowMode) return null;
+      // Route in grid coordinates so fractional pans cannot change geometric ties.
       const range = this.visibleRange;
       const rects = new Map();
       for (const item of this.flowItems) {
         if (!this.coordInRange(item.coord, range) && item.slotIndex !== this.expandedWorkerCardSlot) continue;
-        const box = this.flowBox(item);
+        const box = this.flowBox(item, {
+          x: item.coord.col * this.columnPitch,
+          y: this.gridRowTop(item.coord.row),
+        });
         const left = parseFloat(box.left);
         const top = parseFloat(box.top);
         rects.set(item.slotIndex, { left, top, right: left + parseFloat(box.width), bottom: top + parseFloat(box.height) });
       }
       const guides = {
-        x: this.visibleColumns.map(column => column.x - this.flowGutter / 2),
-        y: this.visibleRows.map(row => row.y - this.flowRowGutter / 2),
+        x: this.visibleColumns.map(({ col }) => col * this.columnPitch - this.flowGutter / 2),
+        y: this.visibleRows.map(({ row }) => this.rowAxis.start(row)),
       };
       const nodes = this.flowNodes;
       const selectedSlot = this.flowSelectedSlot;
       const gap = this.flowGutter;
-      const viewport = this.viewportPx;
+      const viewport = {
+        ...this.viewportPx,
+        left: this.viewportOrigin.col * this.columnPitch,
+        top: this.rowAxis.toPixel(this.viewportOrigin.row),
+      };
       const signature = JSON.stringify([Array.from(rects), guides, selectedSlot, gap, viewport]);
       if (this._flowDrawingInput?.signature !== signature || this._flowDrawingInput.input.nodes !== nodes) {
         this._flowDrawingInput = { signature, input: { nodes, rects, guides, selectedSlot, gap, viewport } };
       }
       return this._flowDrawingInput.input;
+    },
+    flowDrawing() {
+      // Render connectors and cards from the same viewport snapshot.
+      const input = this.flowDrawingInput;
+      return input ? WorkerFlow.draw(input.nodes, input) : { paths: [], labels: [] };
     },
     canvasStyle() {
       const x = -((this.viewportOrigin.col % 1) * this.columnPitch);
@@ -989,17 +1001,6 @@ const BullpenTab = {
       clearTimeout(this._flowMoveTimer);
       this.restoreWorkspaceViewportOrigin();
     },
-    flowDrawingInput: {
-      flush: 'post',
-      handler() {
-        if (this._flowFrame != null) return;
-        this._flowFrame = window.requestAnimationFrame(() => {
-          this._flowFrame = null;
-          const input = this.flowDrawingInput;
-          this.flowDrawing = input ? WorkerFlow.draw(input.nodes, input) : { paths: [], labels: [] };
-        });
-      },
-    },
     workspace: {
       handler() {
         this.selectA1();
@@ -1033,7 +1034,6 @@ const BullpenTab = {
     this.$nextTick(() => renderLucideIcons(this.$el));
   },
   beforeUnmount() {
-    if (this._flowFrame != null) window.cancelAnimationFrame(this._flowFrame);
     clearTimeout(this._flowMoveTimer);
     this._resizeObserver?.disconnect();
     this._teardownColumnResizeListeners?.();
@@ -1062,10 +1062,9 @@ const BullpenTab = {
     coordInRange(coord, range) {
       return coord.col >= range.colStart && coord.col <= range.colEnd && coord.row >= range.rowStart && coord.row <= range.rowEnd;
     },
-    flowBox(item) {
-      const p = this.coordPixel(item.coord);
+    flowBox(item, { x, y } = this.coordPixel(item.coord)) {
       const height = Math.min(480, this.rowHeightForRow(item.coord.row) + this.cardExpansionDeltaForSlot(item.slotIndex));
-      return this.insetBoxStyle(p.x, p.y, this.columnWidth, height);
+      return this.insetBoxStyle(x, y, this.columnWidth, height);
     },
     clampColumnWidth(value) {
       const n = Number(value);
@@ -1111,9 +1110,12 @@ const BullpenTab = {
       const override = Number(this.rowHeightOverrides[String(rowIndex)]);
       return Number.isFinite(override) ? this.clampRowHeight(override) : this.rowHeight;
     },
-    rowPixelTop(row) {
+    gridRowTop(row) {
       // Center each card in its track so row zero also has a top gutter.
-      return this.rowAxis.start(Math.trunc(Number(row) || 0)) - this.rowAxis.toPixel(this.viewportOrigin.row) + this.flowRowGutter / 2;
+      return this.rowAxis.start(Math.trunc(Number(row) || 0)) + this.flowRowGutter / 2;
+    },
+    rowPixelTop(row) {
+      return this.gridRowTop(row) - this.rowAxis.toPixel(this.viewportOrigin.row);
     },
     rowLogicalAtPixel(y, origin = this.viewportOrigin.row) {
       return this.rowAxis.toLogical(this.rowAxis.toPixel(origin) + y);
